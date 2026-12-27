@@ -839,12 +839,13 @@ where every repository is GitLab's (`changeNoun`, `shared/forge.ts`).
   `DraftMark`).
   Each status icon (checks, review, merge) says what it is on hover, in its accessibility label and on a phone tap:
   its name, its state and the PR's counts (`statusTip`, invariant 485).
-- **Rows.** The title takes the free width up to `TITLE_MAX` and the page leaves out every column no row of a visible section fills
+- **Rows.** The title takes the free width, and the page leaves out every column no row of a visible section fills
   (`pageColumns`: one template for the whole page, so each column sits at the same x in every section; a section with nothing in a column leaves it blank).
-  One column header heads the page, held under the page header while the cards scroll, never one per card. A list
+  One column header heads the page, held under the page header while the cards scroll, never one per card. A folded
+  card shows five rows, and more where a desktop window has the height, the sections from the top first (`previews`). A list
   past `ROOMY_LIST` (2560) spends its width on real columns (`wideLayout`): each reviewer's first name beside their
-  face (every name whole, else the row draws its faces alone, `reviewersWidth`; below that, faces and a whole "+N", `facesWidth`; the column takes free width for them), and a Repository column when the page mixes repositories (the second line then leaves the repository out);
-  what is left past the title's cap goes before the action (`slackBefore`; with no action column, before the ⋯), so every column sits beside its title and the actions end at the card's right padding, the row edge to edge. The columns are Reviewers, Status, Changes (as wide as its longest count, `changesWidth`, so it stays on one line) and Updated, then the action; a stack's place (1/3) and the review threads ("2 open", `threadsShort`, counted as the pane's Conversation counts them; "3 resolved" once none is open) are sparse, so they ride on the row's meta line after its word, as on a phone. The second line names the author only on someone else's PR (`rowSubLine`: the developer's own PRs leave their name out, so the repository stays readable), and a narrow row (pane open, phone) keeps a short repository name before the number when the page mixes repositories ("web#318", `compactRef`). On a phone a title takes up to two lines. The Status column's three glyphs are checks, review and
+  face (up to five, every name whole, then "+N"; when three don't fit, the row draws its faces alone: `namedReviewers`, `facesWidth`), and a Repository column when the page mixes repositories (the second line then leaves the repository out);
+  and it keeps the action's column even when no row shows its action at rest, so a hovered row's button covers nothing. Its free room is shared so no single hole opens in a row (`shareRoom`): the title up to about 110 letters, then most of it to Reviewers and the same to each other column. These widths come from the list's width alone, so a filter or a refresh moves no column. The columns are Reviewers, Status, Changes (as wide as its longest count, `changesWidth`, so it stays on one line) and Updated, then the action; a stack's place (1/3) and the review threads ("2 open", `threadsShort`, counted as the pane's Conversation counts them; "3 resolved" once none is open) are sparse, so they ride on the row's meta line after its word, as on a phone. The second line names the author only on someone else's PR (`rowSubLine`: the developer's own PRs leave their name out, so the repository stays readable), and a narrow row (pane open, phone) keeps a short repository name before the number when the page mixes repositories ("web#318", `compactRef`). On a phone a title takes up to two lines. The Status column's three glyphs are checks, review and
   mergeable, each with its words (`statusGlyphs`) as its hover tip and in the row's accessibility label; the pane's
   Status block says the same words (`paneFacts`), less what the pane's head says and the checks its Checks block (or folded Checks line) says. A review decision is said once, with who (`reviewWords`: "Changes requested by Dana", "Approved by Dana and Rin", "Review required from Kai", or how many approvals it still lacks when the forge says: "1 approval needed: you or Dana", `approvalsLeft`; the developer is "you", never their own name: "Needs your review", "Approved by you", the same in `pr_inbox`'s status), never again as a merge "Blocked" or on the reviewers line, which lists only the rest (`reviewersBesideWords`): the pane's Reviewers block and folded line keep the decision's own reviewers by name with no state word (`reviewerStateWord`), and every other state in full ("Changes requested"). A dot marks a PR updated since the developer last opened it
   (`pr-seen.json`, `follow.pr-seen`).
@@ -978,8 +979,9 @@ where every repository is GitLab's (`changeNoun`, `shared/forge.ts`).
   line totals (as on Graphite). A file row says +N in green and −N in red; one with no line changes (a pure rename, an
   image) says its change instead ("renamed", "added"). Names are in the UI font (patches stay monospace); desktop rows
   are dense (`ROW_TREE` 28, `ROW_LIST` 30) and phones keep 44 for touch. Description and Conversation keep a reading
-  width (`READING_MAX`, 760) while Files is drawn under the facts and reading row and takes the pane's whole width, so a patch uses a wide
-  window. The
+  width (`READING_MAX`, 760). A pane with room for it (2560, `TALK_MIN`) draws Conversation beside Description and then
+  the facts; one without, or a PR nobody has commented on, keeps the facts right beside the text. Files is drawn under the facts and reading row and takes the pane's whole width, so a patch uses a wide
+  window. From `COUNTS_BESIDE` (900) a row's counts stand beside its name instead of at the far end. The
   choice is the Display field `prs_files_view` (`list`, the default when absent, or `tree`), so it holds on every device
   and `set_display` sets it. From 4 files (`FILTER_FROM`) a "Filter files" field narrows both views by path words (case
   ignored, `a/b` matches across folders; "3 of 12"); in the tree it opens every folder that holds a match. The open
@@ -1153,10 +1155,20 @@ where every repository is GitLab's (`changeNoun`, `shared/forge.ts`).
   with why, to do again with its words. After the 8 seconds the page asks `follow.pr-review` (a local read, no GitHub)
   after 1.5 s and then less and less often (`ASK_MS`) until it settles; a session opened again asks about whatever was on
   its way, and one that was left is asked about a few times more, so the list behind loses the PR as soon as its review
-  went. When nobody answers a verdict or its Undo (no connection), the PR reads **Not known yet** and takes no verdict
-  until the worker says what it has: a second review could go otherwise. Words typed and not sent are the PR's unsent review (op `summary`), saved when the box closes or another PR
-  opens. The PR on screen never changes by itself: new commits show a line, and until a press shows them no verdict can be
-  given. A PR that left the list says why only as far as it is known (`leftWhy`). A verdict with words or comments waiting
+  went. Undo is sent at once and names the hold it takes back (`hold`, the page's own id), so it never waits for the
+  hold's answer, stops one that arrives after it, and never takes back another window's; until the worker answered, the PR
+  reads **Taking it back**. When nobody answers a verdict or its Undo (no connection), the PR reads **Not known yet** and
+  takes no verdict. That is settled by the same Undo, sent again until it is answered: its answer (`undone`) proves that
+  the review never goes (**Not sent**, or to do again) or that it went (a toast says so, and its words don't come back).
+  Approve on a commit already approved from here, with nothing written, says so and sends nothing. Words typed and not sent
+  are the PR's unsent review (op `summary`), saved a second after the last letter and when the box closes or another PR
+  opens. The page keeps its own copy only until the worker has it (invariant 1465.3), one save at a time, so newer words
+  from another device show and the last thing typed stays, an emptied box too. A save that fails is tried again (`ASK_MS`) and
+  the box says **Not saved yet** meanwhile. A PR on another computer whose Follow-up is older (its `ReviewView` has no
+  `undoById`, invariant 1465.2) can be read but takes no verdict: one line says to update it, with a link to the PR's own page. The PR on screen never
+  changes by itself: new commits show a line, and until a press shows them no verdict can be given, also when they came
+  while a verdict waited or the PR was skipped (the commit looked at is remembered). Comments started on github.com would go
+  along, and until the worker read the PR it isn't known whether there are any (`unread`): Approve opens the box, which says so. A PR that left the list says why only as far as it is known (`leftWhy`). A verdict with words or comments waiting
   shows them in the box first. The PR drawn ahead isn't marked read and loads no image until it is on screen
   (`OutOfSight`); one on screen for a second is read. The keys are the page's only while it is in front, with no menu or
   dialog over it (`keyIsMine`, `client/list-keys.ts`, the lists' own guard). Checks that failed or run stand beside the title and stop nothing. With the box open a letter is always text

@@ -24,7 +24,14 @@ async function shots({ shoot, call }) {
   const key = async (page, k) => { await page.keyboard.press(k); await page.waitForTimeout(620); };
   const title = page => page.evaluate(() => document.querySelector('[data-testid="follow-up-review-session"] [aria-current="true"]')?.getAttribute("aria-label") ?? "END");
   const goTo = async (page, name) => { await vis(page.getByRole("button", { name: new RegExp(`^${name}`) })).click(); await ready(page); await page.waitForTimeout(700); };
-  const add = (name, vp, theme, drive) => shoot(`review-session-${name}`, vp, theme, drive, { noWide: true });
+  const add = (name, vp, theme, drive, o = {}) => shoot(`review-session-${name}`, vp, theme, drive, { noWide: true, ...o });
+  /** One word of the frames changed on the way, as long as before: what an older worker leaves out, or a save it refuses. */
+  const swap = (side, from, to) => ws => {
+    const server = ws.connectToServer(), other = m => typeof m === "string" ? m.replaceAll(from, to) : Buffer.from(m.toString("latin1").replaceAll(from, to), "latin1");
+    // The app's offer to take answers compressed is taken out, so they pass here as text. The page's own code passes here too: swap a whole `"field":value`, never a bare name.
+    const plain = m => typeof m === "string" ? m.replaceAll('"deflate-raw"', '"deflate-off"') : m;
+    ws.onMessage(m => server.send(plain(side === "out" ? other(m) : m))); server.onMessage(m => ws.send(side === "in" ? other(m) : m));
+  };
   const words = "The counts live in memory, so each server keeps its own and a restart clears them. Can they go in the shared cache?";
 
   for (const theme of ["dark", "light"]) for (const [size, vp] of [["2560", W2560], ["1920", { width: 1920, height: 1920 / 16 * 9 }], ["1440", W1440]]) {
@@ -39,6 +46,8 @@ async function shots({ shoot, call }) {
       PUSHED.add(6131); await page.keyboard.press("Control+Enter");
       await vis(page.getByText("Not sent", { exact: true })).waitFor({ timeout: 30_000 }); await goTo(page, "Limit login"); await page.waitForTimeout(500); PUSHED.delete(6131);
     });
+    await add(`older-${size}-${theme}`, vp, theme, async page => { await start(page, vp); await goTo(page, "One invoice"); await vis(page.getByText(/is an older version/)).waitFor({ timeout: 20_000 }); }, { ws: swap("in", '"undoById":true', '"undoXxId":true') });
+    await add(`unsaved-${size}-${theme}`, vp, theme, async page => { await start(page, vp); await goTo(page, "Limit login"); await key(page, "r"); await page.keyboard.type(words); await vis(page.getByText("Not saved yet")).waitFor({ timeout: 20_000 }); }, { ws: swap("out", '"op":"summary"', '"op":"summarx"') });
     await add(`checks-${size}-${theme}`, vp, theme, async page => { await start(page, vp); await goTo(page, "Email a link"); });
     await add(`keys-${size}-${theme}`, vp, theme, async page => { await start(page, vp); await key(page, "s"); });
     await add(`sent-${size}-${theme}`, vp, theme, async page => { await start(page, vp); await key(page, "a"); await page.waitForTimeout(500); await key(page, "a"); await page.getByTestId("follow-up-review-undo").waitFor({ state: "detached", timeout: 30_000 }); await page.waitForTimeout(3000); });
