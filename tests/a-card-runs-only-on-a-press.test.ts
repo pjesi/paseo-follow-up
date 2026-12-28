@@ -157,9 +157,9 @@ test("a press that was given up on while it still read writes no display setting
   for (const [tool, args] of [["set_display", { values: { home_sort: "recent" } }], ["send_repairs", { workspace: "w1", batchId: "b1" }]] as const) {
     const did: string[] = [], order: string[] = [], real = wired(did), { run } = await real.dry(tool as CardTool, args, {});
     await assert.rejects(run(() => { throw new Error("given up"); }), /given up/, tool); assert.deepEqual(did, [], tool);
-    // It begins after the last read, right before the write.
+    // It begins after the last read (one to judge it, one to save on), right before the write.
     real.reads.length = 0; await run(() => { order.push(...real.reads, "began"); });
-    assert.deepEqual([order, did.length], [tool === "set_display" ? ["display.read", "began"] : ["began"], 1], tool);
+    assert.deepEqual([order, did.length], [tool === "set_display" ? ["display.read", "display.read", "began"] : ["began"], 1], tool);
   }
 });
 
