@@ -25,3 +25,14 @@ if (file && process.argv.some(a => /plugin-process/.test(a))) {
   });
   try { put(`${file}.ready`, String(process.pid)); } catch { /* not ready: scale-check never signals it */ }
 }
+// MY READING (local only): in the plugin worker, at the ages in FU_READ_AT (s): full collection, 10 s later heap spaces, outside memory and the memory map; after the last one a heap snapshot when FU_SNAP is set.
+if (process.env.FU_READ_AT && process.argv.some(a => /plugin-process/.test(a))) {
+  const fs = require("node:fs"), v8 = require("node:v8"), out = process.env.FU_READ_OUT, ages = process.env.FU_READ_AT.split(",").map(Number);
+  const gc = () => { v8.setFlagsFromString("--expose-gc"); const g = require("node:vm").runInNewContext("gc"); v8.setFlagsFromString("--no-expose-gc"); g({ type: "major", execution: "sync", flavor: "last-resort" }); };
+  ages.forEach((s, i) => setTimeout(() => { try { gc(); } catch {} setTimeout(() => { try {
+    const m = process.memoryUsage(), roll = Object.fromEntries(fs.readFileSync("/proc/self/smaps_rollup", "utf8").split("\n").map(l => /^(\w+):\s+(\d+) kB/.exec(l)).filter(Boolean).map(x => [x[1], x[2] / 2 ** 10]));
+    fs.appendFileSync(`${out}/read-${process.pid}.jsonl`, JSON.stringify({ s, up: process.uptime(), m, roll, stat: v8.getHeapStatistics(), spaces: v8.getHeapSpaceStatistics().map(x => [x.space_name, x.space_size, x.space_used_size]), handles: process.getActiveResourcesInfo().length }) + "\n");
+    fs.writeFileSync(`${out}/smaps-${process.pid}-${s}.txt`, fs.readFileSync("/proc/self/smaps"));
+    if (process.env.FU_SNAP && i === ages.length - 1) v8.writeHeapSnapshot(`${out}/${process.pid}.heapsnapshot`);
+  } catch (e) { fs.appendFileSync(`${out}/err.txt`, String(e) + "\n"); } }, 1e4).unref(); }, s * 1e3).unref());
+}
