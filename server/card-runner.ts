@@ -39,6 +39,8 @@ export type CardActsDeps = {
 
 const AWAY = "Paseo can't be reached, so nothing was done yet. It goes when Paseo is back.";
 const LATER = "It waited for the others on that option.", CUT_OFF = "Follow-up restarted before it was done.", RESTARTED = "Follow-up restarted in the middle of it.", NO_ANSWER = "It didn't answer in time.", NO_TIME = "There was no time left for it.";
+/** What a question's text can hold. */
+const QUESTION_TEXT_MAX = 1900;
 class TookTooLong extends Error { constructor() { super(NO_ANSWER); } }
 const line = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 300);
 const sentence = (t: string) => /[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`;
@@ -58,10 +60,10 @@ export class CardActs {
   private async question(id: string) { return (await this.d.store.snapshot()).assistant?.questions.find(q => q.id === id); }
 
   /** What a dry run does, in the worker's words, for a card's option. Throws why it can't be on one. */
-  async freeze(plan: string, tool: string, args: Args): Promise<FrozenAct> {
+  async freeze(plan: string, tool: string, args: Args, /** Also when an option can't hold its words: the card's own text does. */ long = false): Promise<FrozenAct> {
     const on = ON_A_CARD[tool as CardTool];
     if (!on) throw new Error(`${tool} can't go on a card. ${OFF_CARD[tool as CardTool] ?? "Ask in plain words."}`);
-    const held = strip(args), said = await this.say(tool as CardTool, held);
+    const held = strip(args), said = await this.say(tool as CardTool, held, long);
     if ("why" in said) throw new Error(`${sentence(said.why)} Nothing was asked.`);
     const { items, ...rest } = said.said;
     // What can't be done now, or is that way already, isn't what the card says, so it isn't in what a press runs either.
@@ -73,13 +75,20 @@ export class CardActs {
    */
   async ask(caller: string, tool: CardTool, args: Args, why: string, mode: Question["mode"]): Promise<Record<string, unknown>> {
     let act: FrozenAct;
-    try { act = await this.freeze(randomUUID(), tool, args); } catch (error) { return { ran: false, why: line(error), next: "Nothing was changed and there is no card." }; }
-    const option = actOption([act]), at = new Date(this.now()).toISOString();
-    if (typeof option === "string") return { ran: false, why: option, next: "Nothing was changed and there is no card." };
+    try { act = await this.freeze(randomUUID(), tool, args, true); } catch (error) { return { ran: false, why: line(error), next: "Nothing was changed and there is no card." }; }
+    const at = new Date(this.now()).toISOString();
+    const title = `${act.label}?`;
+    let option = actOption([act]), text = why;
+    if (typeof option === "string") {
+      text = `${why}\n${[`${act.label}.`, act.detail].filter(Boolean).join("\n")}`;
+      if (act.sends || text.length > QUESTION_TEXT_MAX) return { ran: false, why: "That is more than a card can say. The developer can change it in Follow-up's Settings, or ask for less at once.", next: "Nothing was changed and there is no card." };
+      option = { label: "Do all of this" }; act = { ...act, label: option.label, detail: "" };
+    }
+    const says = option;
     const acts: CardAct[] = [{ ...act, letter: "A", state: "held" }], made = await this.d.store.mutateWorkspace(ASSISTANT_KEY, w => {
       const same = w.questions.find(q => isOpen(q) && actSign(actsOf(q)) === actSign(acts));
       if (same) return { id: same.id, fresh: null };
-      const q: Question = { id: nextQuestionId(w.questions), title: questionTitle(clipText(`${option.label}?`, QUESTION_ASK_TITLE_MAX)), question: why, options: [{ letter: "A", ...option }, { letter: "B", label: "Leave it" }], recommend: null, big: null, background: null, links: [], prKey: null, taskId: null, taskRevision: null,
+      const q: Question = { id: nextQuestionId(w.questions), title: questionTitle(clipText(title, QUESTION_ASK_TITLE_MAX)), question: text, options: [{ letter: "A", ...says }, { letter: "B", label: "Leave it" }], recommend: null, big: null, background: null, links: [], prKey: null, taskId: null, taskRevision: null,
         askedBy: caller, askedAt: at, mode, answer: null, closed: null, via: "needs_you", acts };
       w.questions.push(q);
       return { id: q.id, fresh: q };
@@ -87,12 +96,12 @@ export class CardActs {
     if (made.fresh) this.d.asked([made.fresh]);
     return { ran: false, card: made.id, why, next: `Nothing was changed. ${made.id} is a card with all of it, and the developer's press there does it. Tell them in one line that it is there. Don't ask them to say or type it again, and don't call this again for it.` };
   }
-  private async say(tool: CardTool, args: Args): Promise<{ said: Said; run: Dry["run"] } | { why: string }> {
+  private async say(tool: CardTool, args: Args, long = false): Promise<{ said: Said; run: Dry["run"] } | { why: string }> {
     const on = ON_A_CARD[tool]!, world = await this.d.world(), given = on.now?.(args, world) ?? args;
     const { reply, run } = await this.d.dry(tool, given, on.carries?.(given, world) ?? {}), said = on.say(reply, given, world);
     if (typeof said === "string") return { why: said };
     const option = actOption([{ ...said, detail: said.detail ?? "" }]);
-    return typeof option === "string" ? { why: option } : { said, run };
+    return typeof option === "string" && !long ? { why: option } : { said, run };
   }
 
   /** When the press that goes now has to be over: one that never answers doesn't hold the presses after it. */
@@ -163,7 +172,7 @@ export class CardActs {
   /** How to run it when it would still do exactly what its card says; else why not. */
   private async same(a: CardAct): Promise<Dry["run"] | string> {
     let now: Awaited<ReturnType<CardActs["say"]>>;
-    try { now = await this.within(this.say(a.tool as CardTool, a.args)); } catch (error) { return sentence(line(error)); }
+    try { now = await this.within(this.say(a.tool as CardTool, a.args, true)); } catch (error) { return sentence(line(error)); }
     if ("why" in now) return sentence(now.why);
     const items = now.said.items, other = a.items.length !== items.length || a.items.some(i => items.find(x => x.key === i.key)?.exact !== i.exact);
     return other || (now.said.sends?.text ?? null) !== (a.sends?.text ?? null) ? ON_A_CARD[a.tool as CardTool]!.changed ?? `It would do something else now: ${now.said.label}.` : now.run;

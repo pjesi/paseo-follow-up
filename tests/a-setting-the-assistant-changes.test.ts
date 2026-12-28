@@ -125,3 +125,19 @@ test("what only a person sets has no card, and says where it is set", async t =>
   const out = await a.f.parts.acts.ask(a.ME, "set_brief_sources", { endpoint: null }, "Why.", "work-around");
   assert.equal(out.ran, false); assert.equal(out.card, undefined); assert.match(String(out.why), /in Follow-up's Settings/); assert.deepEqual(await a.cards(), []);
 });
+
+test("a change longer than an option can say still gets its card: the card's own text says all of it", async t => {
+  const a = await assistant(t);
+  a.w.chat = [{ user: "Make a careful workflow for my own repositories." }];
+  await a.flows.mutate(c => saveWorkflow(c, { define: { name: "Solo", review: "none", reviewComments: "reply", mergeMethod: "rebase", reviewFix: { kind: "command", command: "/tidy" } } } as never, a.logins));
+  const out = await a.set("set_pr_workflow", { rule: { own: "Solo", other: "Solo" } }), q = await a.f.question(out.card!);
+  assert.equal(out.ran, false);
+  for (const said of [/merge their own pull requests in your own repositories and every other repository without a review/, /reply and close review threads/, /"Solo" .*holds: .*\/tidy/s]) assert.match(q.question, said);
+  assert.equal(q.options[0]!.label, "Do all of this"); assert.ok(q.question.length <= 1900);
+  assert.equal((await a.set("set_pr_workflow", { rule: { own: "Solo", other: "Solo" } })).card, q.id, "one card");
+  await a.press(q.id); assert.equal(workflowFor(await a.flows.read(), "dana/app", a.logins).workflow.name, "Solo");
+  // Longer than any card: nothing is done, and the reply says where it can be.
+  const sources = Array.from({ length: 50 }, (_, i) => ({ repo: `acme/quite-a-long-repository-name-${i}`, kind: "npm", package: `quite-a-long-package-name-${i}` }));
+  const long = await a.f.parts.acts.ask(a.ME, "set_agent_setting", { landed_closes: { release_sources: sources } }, "Why.", "work-around");
+  assert.equal(long.card, undefined); assert.match(String(long.why), /Settings/);
+});

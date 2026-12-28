@@ -190,7 +190,7 @@ function leaves(to: unknown, from: unknown, known: boolean, path: string[] = [])
   if (!isRecord(to)) return known && json(to) === json(from ?? null) ? [] : [{ path, to, from, known }];
   return Object.entries(to).flatMap(([k, v]) => leaves(v, isRecord(from) ? from[k] : undefined, isRecord(from) && k in from, [...path, k]));
 }
-const settingWords = (l: Leaf) => { const what = l.what ?? fieldWords(l.path), now = l.known ? ` (now ${valueWords(l.from).trim()})` : ""; return `${what[0]!.toUpperCase()}${what.slice(1)}: ${valueWords(l.to)}${now}`; };
+const settingWords = (l: Leaf) => { const what = l.what ?? fieldWords(l.path), now = l.known ? ` (now ${clipText(valueWords(l.from).trim(), 300)})` : ""; return `${what[0]!.toUpperCase()}${what.slice(1)}: ${valueWords(l.to)}${now}`; };
 function settings(changed: readonly Leaf[], where = ""): Said {
   const lines = changed.map(settingWords);
   return { label: changed.length === 1 && lines[0]!.length <= 90 && !lines[0]!.includes("\n") ? `Change a setting${where}: ${lines[0]}` : `Change ${n(changed.length, "setting")}${where}`,

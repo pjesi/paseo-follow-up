@@ -470,7 +470,7 @@ it answers itself, bigger work goes to a new workspace.
     whole call on a card, whatever was said. Otherwise it is done when the developer wrote something this turn
     (`TheirWord.wrote`: no pick, notice, quote or other agent's words), and is a card when they didn't or the chat can't be read.
   - **The card** is the worker's (`CardActs.ask`), a one-press card like any other, with what starts under its option. The
-    same call again keeps the open one. An address a source is read from, and whom a chat line answers, have none: a person sets them.
+    same call again keeps the open one. What an option can't hold stands whole in the card's own text, over "Do all of this". An address a source is read from, and whom a chat line answers, have none: a person sets them.
   - **The old value** in the reply comes from the write itself: each settings store notes what it replaced (`noteWrite` in
     `server/write-notes.ts`), and `capturedWrites` hears only the writes of that call.
 - **What it does only on the developer's word** (invariant 1484, `the-assistant-acts-on-their-word`): Follow-up's own tools
