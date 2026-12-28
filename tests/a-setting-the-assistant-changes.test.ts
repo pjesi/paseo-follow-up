@@ -144,9 +144,9 @@ test("a change longer than an option can say still gets its card: the card's own
 
 test("a role changed in one field: the reply, the card and the save all mean the rest as it is", async t => {
   const a = await assistant(t), of = async (role: "overseer" | "about") => (await a.agents.all())[role];
-  await a.agents.save("overseer", { model: "m-1", mode: "plan" }); await a.agents.save("about", { dailyCap: 5, maxPromptChars: 8_000 });
+  await a.agents.save("overseer", { model: "m-1", thinking: "high", mode: "plan" }); await a.agents.save("about", { dailyCap: 5, maxPromptChars: 8_000 });
   a.w.chat = [{ user: "Use m-2 for the Assistant and the summaries." }];
-  assert.deepEqual((await a.set("set_agent_setting", { role: "overseer", entry: { model: "m-2" } })).changed, [{ at: "roles.overseer.model", before: "m-1", after: "m-2" }]);
+  assert.deepEqual((await a.set("set_agent_setting", { role: "overseer", entry: { model: "m-2" } })).changed, [{ at: "roles.overseer.model", before: "m-1", after: "m-2" }, { at: "roles.overseer.thinking", before: "high", after: null }], "the effort goes with the model, and the reply says so");
   assert.equal((await a.set("set_agent_setting", { role: "about", entry: { model: "m-2" } })).card, undefined);
   assert.deepEqual([(await of("overseer")).mode, (await of("about")).dailyCap, (await of("about")).maxPromptChars], ["plan", 5, 8_000]);
   // In a turn nobody asked it: the card says one setting, and its press changes that one.

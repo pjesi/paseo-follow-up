@@ -135,6 +135,8 @@ test("what a call doesn't name but changes is judged too, and what it leaves as 
   assert.match(run("overseer", { provider: "codex", mode: "plan" }).join(), /^$/, "the same mode by name");
   const free = { ...agents, roles: agents.roles.map(r => r.role === "overseer" ? { ...r, mode: "bypassPermissions" } : r) };
   assert.match(startsOf("set_agent_setting", { role: "overseer", entry: { provider: "codex" } }, free, world()).join(), /may do without asking then changes/, "another provider, its own mode");
+  const codex = { ...agents, roles: agents.roles.map(r => r.role === "overseer" ? { ...r, provider: "codex", mode: null } : r) };
+  assert.match(startsOf("set_agent_setting", { role: "overseer", entry: { provider: "claude" } }, codex, world()).join(), /may do without asking then changes/, "no mode saved, and Claude's default lets it do more");
   // An action of New: its mode is its own, else its provider's default, else New's agent's.
   const now = { actions: [action, { ...action, id: "bare", agent: null }] }, save = (id: string, agent: object | null) => startsOf("set_dispatch_actions", { change: { op: "upsert", action: { ...action, id, agent } } }, now, world());
   for (const [id, agent] of [["tidy", null], ["bare", { provider: "claude" }], ["bare", { mode: "full" }], ["tidy", { mode: "full" }]] as const) assert.match(save(id, agent).join(), /may do without asking then changes/, `${id} ${JSON.stringify(agent)}`);
