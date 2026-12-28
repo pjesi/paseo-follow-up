@@ -470,6 +470,14 @@ else if (process.argv[2] === "api" && process.argv.includes("POST") && /pulls\\/
 // assistant-cards' PRs answer faster: eight at once under load would pass the client's RPC timeout at 3.5 s each.
 // The states card's #2264 answers slowly, so its row is caught on "Requesting…".
 }, /pulls\\/2264\\//.test(process.argv.find(a => a.includes("requested_reviewers")) || "") ? 9000 : /pulls\\/(2241|2243|2246|2248|2250|412|415|417)\\//.test(process.argv.find(a => a.includes("requested_reviewers")) || "") ? 1200 : 3500);
+// pr-add: labels and assignees on a PR (issues/N), added or taken off, answered as GitHub does: assignees it can't assign are left out.
+else if (process.argv[2] === "api" && process.argv.some(a => /\\/issues\\/\\d+(\\/(labels|assignees)(\\/.+)?)?$/.test(a))) {
+  const [, n, what, one] = /\\/issues\\/(\\d+)(?:\\/(labels|assignees)(?:\\/(.+))?)?$/.exec(process.argv.find(a => /\\/issues\\/\\d+/.test(a)));
+  const now = JSON.parse(require("fs").readFileSync(${JSON.stringify(file)}, "utf8")); const p = now[n] ?? {};
+  const names = one ? [decodeURIComponent(one)] : process.argv.filter(a => /^(labels|assignees)\\[\\]=/.test(a)).map(a => a.slice(a.indexOf("=") + 1));
+  if (what) { const rest = (p[what] ?? []).filter(x => !names.includes(x)); p[what] = process.argv.includes("DELETE") ? rest : [...rest, ...names.filter(x => x !== "out-sider")]; require("fs").writeFileSync(${JSON.stringify(file)}, JSON.stringify(now)); }
+  setTimeout(() => { console.log(process.argv.includes("--jq") ? JSON.stringify(p.assignees ?? []) : "[]"); process.exit(0); }, what ? 700 : 90);
+}
 // merged-fold: production is behind every merge the deploy check asks about.
 else if (process.argv[2] === "api" && /\\/compare\\//.test(process.argv[3] || "")) { console.log('{"status":"ahead"}'); process.exit(0); }
 // rerun-checks (invariant 834): a commit's check runs as GitHub's REST lists them, and a rerun marks its PR's failed
@@ -7363,7 +7371,7 @@ function prsFacts(number) {
     closingIssuesReferences: { nodes: [{ number: 88, title: "Retries hammer a card that was declined", url: "https://github.com/example/app/issues/88", state: "OPEN", repository: { nameWithOwner: "example/app" } }] },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 1, nodes: [{ __typename: "CheckRun", name: "unit", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://ci.example.com/runs/unit" }] } } } }] },
   };
-  if (number !== 334) return { assignees: { nodes: [] }, closingIssuesReferences: { nodes: [] }, commits: { nodes: [] } };
+  if (number !== 334) return { assignees: { nodes: PRS_FIXTURE.assigned?.(number) ?? [] }, closingIssuesReferences: { nodes: [] }, commits: { nodes: [] } };
   const run = (name, status, conclusion) => ({ __typename: "CheckRun", name, status, conclusion, detailsUrl: `https://ci.example.com/runs/${name}` });
   return {
     headRefName: "kai/acme-41-lazy-charts",
@@ -7699,8 +7707,8 @@ async function prsImagePng(page) {
 }
 /** prs-review: the sent reviews a PR's read carries (`submitted`): one from a teammate, then whatever Submit sent. */
 function prsSubmitted(number) {
-  if (RS_ON && number === 6126) return { nodes: [{ id: "PRR_mine", body: "The split looks right. The sums need whole cents before this goes in.", state: "CHANGES_REQUESTED", submittedAt: new Date(BASE + VIEW - 50 * 3600_000).toISOString(), url: "https://github.com/example/app/pull/6126#r1", author: { login: "kai-dev", name: "Kai Doe" } }] };
   const nodes = (number === 2210 && only.includes("prs-review")) || (number === 2201 && (only.includes("prs-pane-list") || only.includes("prs-polish"))) ? [{ id: "PRR_rin", body: "Ran it against the sandbox; the backoff timings match the doc.", state: "COMMENTED", url: `https://github.com/example/app/pull/${number}#pullrequestreview-90`, submittedAt: new Date(Date.now() - 50 * 60_000).toISOString(), author: { login: "rin-q", name: "Rin Quill" } }] : [];
+  if (RS_ON && number === 6126) nodes.push({ id: "PRR_mine", body: "The split looks right. The sums need whole cents before this goes in.", state: "CHANGES_REQUESTED", submittedAt: new Date(BASE + VIEW - 50 * 3600_000).toISOString(), url: "https://github.com/example/app/pull/6126#r1", author: { login: "kai-dev", name: "Kai Doe" } });
   for (const [i, r] of PRS_REVIEWS_SENT.entries()) if (String(r.pr) === `PR_${number}`) nodes.push({ id: `PRR_${i + 1}`, body: r.body, state: r.event === "COMMENT" ? "COMMENTED" : r.event === "APPROVE" ? "APPROVED" : "CHANGES_REQUESTED", url: `https://github.com/example/app/pull/${number}#pullrequestreview-${i + 1}`, submittedAt: new Date(Date.now() - 60_000).toISOString(), author: { login: "kai-dev", name: "Kai Doe" } });
   return { nodes };
 }
@@ -7717,6 +7725,8 @@ function prsHandle({ path, body }) {
   if (files && RS_ON && RS.FILES[files[1]]) return { status: 200, body: RS.FILES[files[1]].map(f => ({ filename: f.path, additions: f.add, deletions: f.del, patch: f.patch })) };
   if (files) return { status: 200, body: (PRS_FILES.get(Number(files[1])) ?? []).map(([filename, , additions, deletions]) => ({
     filename, additions, deletions, ...(filename.endsWith(".png") || filename.endsWith("README.md") ? {} : { patch: PRS_PATCHES[filename] ?? `@@ -1,3 +1,3 @@\n context\n-${filename} before\n+${filename} after` }) })) };
+  // pr-add: the lists the + reads (people, labels).
+  const rest = PRS_FIXTURE.rest?.(path ?? ""); if (rest) return { status: 200, body: rest };
   if (path !== "graphql" || typeof body?.query !== "string") return undefined;
   const mark = /\b(un)?markFileAsViewed\b/.exec(body.query);
   if (mark) {

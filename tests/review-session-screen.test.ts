@@ -5,13 +5,16 @@ import assert from "node:assert/strict";
 import { act, create, createElement, theme, type Rendered, type TestNode } from "./support/render";
 import { testQueryClient } from "./support/query-client";
 import { NOW, pr } from "./support/inbox-pr";
+import { until } from "./support/until";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { buildInbox, type InboxPr } from "../shared/pr-inbox";
 import type { HeldView, ReviewView } from "../shared/pr-review";
+import { prInboxRpc, prReviewActRpc, prReviewRpc } from "../shared/contracts";
 
 const host = await import("./support/native/plugin-client.mjs" as string) as { rpc: { reply: (name: string, input: any) => unknown } };
 const native = await import("./support/native/react-native.mjs" as string) as { Platform: { OS: string } };
 const { ReviewSessionScreen } = await import("../client/review-session");
+const { createPrsFleet, PrsFleetRouter } = await import("../client/prs-fleet");
 const { forgetKept, readKept } = await import("../client/kept");
 /** What the page keeps of the words. */
 const allMine = () => JSON.stringify(readKept("review-session-words", {}));
@@ -25,10 +28,11 @@ const comment = { id: "c1", body: "Is this still true?", found: true, at: NOW, q
 /** A promise the test ends itself. */
 const later = <T,>() => { let ok!: (v: T) => void, no!: (e: Error) => void; const p = new Promise<T>((a, b) => { ok = a; no = b; }); return { p, ok, no }; };
 
-async function open(t: TestContext, o: { /** The same app, the session opened again. */ again?: boolean; /** A second view beside this one, in the same app. */ beside?: { client: ReturnType<typeof testQueryClient>; clock: { now: number } }; prs?: InboxPr[]; act?: (a: Act) => unknown; ask?: (key: string) => unknown; detail?: () => unknown } = {}) {
+async function open(t: TestContext, o: { /** The same app, the session opened again. */ again?: boolean; /** A second view beside this one, in the same app. */ beside?: { client: ReturnType<typeof testQueryClient>; clock: { now: number } }; prs?: InboxPr[]; act?: (a: Act) => unknown; ask?: (key: string) => unknown; detail?: () => unknown;
+  /** Over several computers: the page's router, as it is now. */ route?: () => { fleet: ReturnType<typeof createPrsFleet>; alone: string | undefined } } = {}) {
   if (!o.again && !o.beside) { forgetKept(); t.mock.timers.enable({ apis: ["setTimeout"] }); }
   const clock = o.beside?.clock ?? { now: o.again ? 900_000 : 10_000 }; if (o.again) t.mock.restoreAll(); if (!o.beside) t.mock.method(performance, "now", () => clock.now);
-  const writes: Act[] = [], asked: string[] = [], seen: string[] = [], details: string[] = [], opened: string[] = []; let reads = 0;
+  const writes: Act[] = [], asked: string[] = [], seen: string[] = [], details: string[] = [], opened: string[] = [], seenAt: [string, number][] = []; let reads = 0;
   const worker = { act: o.act ?? (a => ({ review: view(a.key, a.op === "hold" ? { held: held({ id: a.hold, event: a.event }) } : {}) })), ask: o.ask ?? (key => view(key)) };
   host.rpc.reply = (name, input) => {
     if (name === "follow.pr-review-act") { writes.push(input); return worker.act(input); }
@@ -44,7 +48,7 @@ async function open(t: TestContext, o: { /** The same app, the session opened ag
   const tree = (prs: InboxPr[]) => {
     const inbox = buildInbox({ now: NOW, logins: ["kai-dev"], prs });
     const rows = inbox.sections.find(s => s.id === "review")!.rows;
-    return createElement(QueryClientProvider, { client }, createElement(ReviewSessionScreen, { theme, compact: true, now: NOW, rows, stacks: inbox.stacks, all: inbox.rows, prs, logins: ["kai-dev"], onSeen: (k: string) => { seen.push(k); }, sort: "updated", onSort() {}, openLink() {}, onOpen(k: string) { opened.push(k); }, onExit() {}, pane: () => null }));
+    return createElement(QueryClientProvider, { client }, createElement(PrsFleetRouter as never, o.route?.() ?? { fleet: null }, createElement(ReviewSessionScreen, { theme, compact: true, now: NOW, rows, stacks: inbox.stacks, all: inbox.rows, prs, logins: ["kai-dev"], onSeen: (k: string, at: number) => { seen.push(k); seenAt.push([k, at]); }, sort: "updated", onSort() {}, openLink() {}, onOpen(k: string) { opened.push(k); }, onExit() {}, pane: () => null })));
   };
   const prs = o.prs ?? [pr({ number: 41, ...asks, updatedAt: NOW - 1e6 }), pr({ number: 42, ...asks, updatedAt: NOW - 2e6 })];
   /** `first`, drawn; then everything it set going, until it rests. */
@@ -60,7 +64,7 @@ async function open(t: TestContext, o: { /** The same app, the session opened ag
   const texts = () => { const out: string[] = []; const walk = (n: TestNode | string) => { if (typeof n === "string") out.push(n); else n.children.forEach(walk); }; walk(r.root); return out.join(" | "); };
   const buttons = (label: string) => r.root.findAll(n => n.type === "Pressable" && n.props.accessibilityLabel === label);
   return {
-    client, clock, worker, writes, asked, seen, details, opened, settle, leave, texts, get reads() { return reads; },
+    client, clock, worker, writes, asked, seen, seenAt, details, opened, settle, leave, texts, get reads() { return reads; },
     /** Time passes: the page's clock and its timers. */
     pass: async (ms: number) => { clock.now += ms; await settle(() => t.mock.timers.tick(ms)); },
     /** `after`: how long since the last thing (a finger is 600 ms). */
@@ -439,23 +443,126 @@ test("a save overtaken by its verdict arrives after the review went: its words a
 for (const [what, left] of [["it never arrived", true], ["the worker has forgotten it", false]] as const) test(`a verdict the worker doesn't know (${what}): its PR is free again after one good answer, with its words, and it never goes later`, async t => {
   const m = real(), w = onNet(m), s = await open(t, w); await s.press("Comment"); await s.type("One thing."); if (left) w.net = "lost"; await s.press("Comment"); await s.leave(); const id = holds(s.writes)[0]!.hold;
   delete m.has[A]; m.sum[A] = ""; w.ok(); const n = await open(t, { again: true, ...w }); await n.pass(3000); if (/2 of 2/.test(n.texts())) await n.press("Back (K)"); assert.ok(!n.off("Comment"), n.texts());
+  assert.match(n.texts(), left ? /Not sent: The connection was lost\./ : /Not sent: It never arrived, or was taken back on another device\./, `said, not only back to do: ${n.texts()}`);
   if (left) { await n.press("Comment"); assert.equal(n.field(), "One thing."); await n.press("Close"); assert.equal(m.sum[A], "One thing."); }
   m.act({ key: A, op: "hold", event: "comment", head: "sha41", summary: "One thing.", hold: id }); assert.equal(m.has[A], undefined, "arriving late, it is taken back already");
+});
+
+/**
+ * Two computers through the page's own router: `harbor` has the Assistant, `kiln` the workspace that tracks #41, so #41's
+ * review lives there. `hear(false)`: kiln misses a read of the list, and #41 counts as harbor's until the next one.
+ * `join(false)`: kiln is offline, so the page is over harbor alone.
+ */
+function twoComputers() {
+  const at = { harbor: real(), kiln: real() }, net = { harbor: onNet(at.harbor), kiln: onNet(at.kiln) }; let heard = true, on = true; const calls: string[] = [];
+  const list = (h: string) => ({ prs: [{ ...pr({ number: 41 }), ...(h === "kiln" ? { workspace: "ws-k" } : {}) }, pr({ number: 42 })], logins: ["kai-dev"], seen: {}, sections: { custom: [], prefs: {} }, customKeys: {}, at: 1, error: null, waitUntil: null, outcomes: {}, boot: h });
+  const copy = (h: "harbor" | "kiln") => ({ hostId: h, rpc: (async (c: unknown, i: Act) => {
+    if (h === "kiln" && !on) return lost(); if (c === prInboxRpc) return h === "kiln" && !heard ? lost() : list(h);
+    if (c === prReviewRpc) { calls.push(`${h} ask`); return net[h].ask(i.key); } if (c === prReviewActRpc) { calls.push(`${h} ${i.op}`); return net[h].act(i); } return { files: [], images: {}, links: {} };
+  }) as never });
+  const fleet = createPrsFleet([copy("harbor"), copy("kiln")], () => "harbor")!, o = { act: net.harbor.act, ask: net.harbor.ask, route: () => ({ fleet: on ? fleet : null, alone: "harbor" }) };
+  return { ...at, net, calls, o, hear: async (yes: boolean) => { heard = yes; await fleet.read({}); }, join: async (yes: boolean, s: { update(p: InboxPr[]): Promise<void>; prs: InboxPr[] }) => { on = yes; await s.update(s.prs); } };
+}
+for (const how of ["one list read missed", "the connection drops with the verdict", "that computer goes offline"] as const) for (const undo of [false, true]) test(`a verdict is asked about, and taken back, only on the computer it was given to (${how}${undo ? ", Undo" : ""})`, async t => {
+  const x = twoComputers(); await x.hear(true); const s = await open(t, x.o); await s.press("Comment"); await s.type("One thing.");
+  if (how.startsWith("the")) x.net.kiln.net = "unanswered"; await s.press("Comment"); await x.hear(false); if (how.startsWith("that")) await x.join(false, s); if (how.startsWith("the")) x.net.kiln.net = "lost";
+  if (undo && !how.startsWith("the")) await s.press("Undo"); else if (undo) x.kiln.act({ key: A, op: "undo", hold: x.kiln.has[A]!.id }); await s.pass(9000); if (x.kiln.has[A]) x.kiln.send(A);
+  if (/2 of 2/.test(s.texts())) await s.press("Back (K)"); if (how !== "one list read missed") assert.ok(s.off("Comment"), `not known yet: ${s.texts()}`);
+  x.net.kiln.ok(); await x.hear(true); await x.join(true, s); await minutes(s, 2); assert.deepEqual(x.calls.filter(c => /harbor (undo|hold|summary)/.test(c)), []); assert.equal(x.harbor.log.length, 0);
+  if (/2 of 2/.test(s.texts())) await s.press("Back (K)"); const went = x.kiln.has[A]?.state === "sent"; assert.equal(/Commented/.test(s.texts()), went, s.texts()); assert.ok(!s.off("Comment"), s.texts());
+  if (!went) { if (s.field() === undefined) await s.press("Comment"); assert.equal(s.field(), "One thing."); }
+});
+test("words go to the computer that has the review, also while the list was read without it; a verdict that can't reach it isn't sent, and says why", async t => {
+  const x = twoComputers(); x.kiln.sum[A] = "w0."; await x.hear(true); const s = await open(t, x.o); await s.press("Comment"); await x.hear(false); await s.type("w0. w1."); await s.pass(1500); assert.equal(x.kiln.sum[A], "w0. w1."); assert.equal(x.harbor.log.length, 0);
+  await x.join(false, s); await s.type("w0. w1. w2."); await s.pass(1500); assert.match(s.texts(), /Not saved yet/); await s.press("Comment"); await s.settle(); if (/2 of 2/.test(s.texts())) await s.press("Back (K)");
+  assert.match(s.texts(), /Not sent: The computer this review is on isn't connected\./); assert.ok(!s.off("Comment")); await x.join(true, s); await minutes(s, 2);
+  assert.equal(x.kiln.sum[A], "w0. w1. w2."); assert.equal(x.harbor.log.length, 0); await s.press("Comment"); assert.equal(s.field(), "w0. w1. w2."); await s.press("Comment"); assert.equal(x.kiln.has[A]?.state, "held");
+});
+test("the PR's own page takes a held review back on its computer too, or says that one isn't connected", async t => {
+  const { useReview } = await import("../client/pr-review"), x = twoComputers(); await x.hear(true); x.kiln.act({ key: A, op: "hold", event: "approve", head: "sha41", hold: "h7" });
+  const client = testQueryClient({ defaultOptions: { queries: { retry: false } } }); let page!: ReturnType<typeof useReview>;
+  const Page = () => { page = useReview({ key: A, repo: "example/app", headSha: "sha41" }); return null; }, tree = () => createElement(QueryClientProvider, { client }, createElement(PrsFleetRouter as never, x.o.route(), createElement(Page, null)));
+  const rest = (there: boolean) => until(async () => { await act(async () => { await new Promise(r => setImmediate(r)); }); return (page.review?.held?.state === "held") === there; }, "the page's own read"); let r!: Rendered; await act(async () => { r = create(tree(), { createNodeMock: () => ({}) }); }); t.after(() => act(() => r.unmount())); await rest(true);
+  await x.join(false, { prs: [], update: async () => { await act(async () => r.update(tree())); } }); await assert.rejects(page.act({ op: "undo" }), /isn't connected/); assert.equal(x.kiln.has[A]?.state, "held");
+  await x.join(true, { prs: [], update: async () => { await act(async () => r.update(tree())); } }); await x.hear(false); await act(async () => { await page.act({ op: "undo", hold: "h7" }); }); await rest(false); assert.equal(x.kiln.has[A], undefined); assert.equal(x.harbor.log.length, 0);
+});
+/**
+ * The PR sheet of a workspace and a PR link's preview use the page's cached review but are drawn outside its router
+ * (`route` null). `own`: the computer this copy of Follow-up is on; `copies`: every copy the app runs, as each registers.
+ */
+async function outside(t: TestContext, o: { own: string | null; copies: Record<string, unknown> }) {
+  const { useReview, reviewKey } = await import("../client/pr-review"), { registerSettingsCopy } = await import("../client/settings-host"), { noteLastKnownHost, notedHost } = await import("../client/last-known");
+  noteLastKnownHost(o.own); assert.equal(notedHost(), o.own, "a name once known stays: tests without one come first");
+  for (const [h, rpc] of Object.entries(o.copies)) t.after(registerSettingsCopy({ workspaceIds: () => [], subscribe: () => () => undefined, knownHost: () => h, open: () => undefined, rpc: rpc as never }).remove);
+  const client = testQueryClient({ defaultOptions: { queries: { retry: false } } }), rest = async () => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setImmediate(r)); }); };
+  const view = async (route: object | null) => {
+    let page!: ReturnType<typeof useReview>, r!: Rendered; const Page = () => { page = useReview({ key: A, repo: "example/app", headSha: "sha41" }); return null; };
+    await act(async () => { r = create(createElement(QueryClientProvider, { client }, route ? createElement(PrsFleetRouter as never, route, createElement(Page, null)) : createElement(Page, null)), { createNodeMock: () => ({}) }); }); t.after(() => act(() => r.unmount())); await rest();
+    return { get review() { return page.review; }, get failed() { return page.failed; }, shows: (state: string | undefined) => until(async () => { await rest(); return page.review?.held?.state === state; }, `the view shows ${state}`), act: async (a: Omit<Act, "key">) => { let why = "ok"; await act(async () => { await page.act(a as never).catch((e: Error) => { why = e.message; }); }); await rest(); return why; } };
+  };
+  return { client, view, cached: () => client.getQueryData<ReviewView & { host?: string }>(reviewKey(A)), again: async () => { await act(async () => { await client.refetchQueries({ queryKey: reviewKey(A) }); }); await rest(); } };
+}
+const held7: Act = { key: A, op: "hold", event: "approve", head: "sha41", hold: "h7" };
+test("one computer whose name is unknown for a moment: the words and the verdict still go", async t => {
+  const m = real(); let alone: string | undefined = "harbor"; const s = await open(t, { act: m.act, ask: k => m.v(k), route: () => ({ fleet: null, alone }) }); await s.press("Comment"); await s.type("One thing.");
+  alone = undefined; await s.update(s.prs); await s.pass(1500); assert.equal(m.sum[A], "One thing."); await s.press("Comment"); await s.settle(); assert.equal(m.has[A]?.state, "held");
+});
+for (const own of [null, "harbor"]) {
+  for (const state of ["held", "sending"] as const) test(`one computer${own ? "" : " whose name isn't known yet"}: a review the page saw ${state} is asked about and changed from the PR sheet as before`, async t => {
+    const m = real(); host.rpc.reply = (n: string, i: Act) => n === "follow.pr-review-act" ? m.act(i) : m.v(i.key); const x = await outside(t, { own, copies: { harbor: null } });
+    m.act(held7); m.has[A] = { ...m.has[A]!, state }; await (await x.view({ fleet: null, alone: "harbor" })).shows(state);
+    const sheet = await x.view(null), saves = async () => { assert.equal(await sheet.act({ op: "summary", summary: "More." }), "ok"); assert.equal(m.sum[A], "More."); }; await x.again(); assert.equal(sheet.failed, false); assert.equal(x.cached()?.host, "harbor");
+    if (state === "held") { assert.equal(await sheet.act({ op: "undo", hold: "h7" }), "ok"); await sheet.shows(undefined); return saves(); }
+    m.has[A] = { ...m.has[A]!, state: "sent", left: 0 }; await x.again(); await sheet.shows("sent"); assert.equal(sheet.failed, false); await saves();
+  });
+  test(`the PR sheet refuses what is for a computer it can't reach, and keeps what it knew${own ? "" : " (its own not known yet)"}`, async t => {
+    const c = twoComputers(); await c.hear(true); host.rpc.reply = (_n: string, i: Act) => { c.calls.push("harbor"); return i.op ? c.harbor.act(i) : c.harbor.v(i.key); }; const x = await outside(t, { own, copies: { harbor: null, linden: null } });
+    c.kiln.act(held7); await (await x.view(c.o.route())).shows("held"); const sheet = await x.view(null); c.calls.length = 0;
+    for (const a of [{ op: "summary", summary: "More." }, { op: "submit", event: "approve" }, { op: "undo", hold: "h7" }]) assert.match(await sheet.act(a as Act), /isn't connected/);
+    assert.deepEqual(c.calls, []); assert.equal(x.cached()?.host, "kiln"); assert.equal(x.cached()?.held?.state, "held"); assert.equal(c.harbor.log.length, 0);
+  });
+}
+test("one copy is left and it isn't the one the review is on: the PR sheet refuses, though it could ask its own", async t => {
+  const c = twoComputers(); await c.hear(true); host.rpc.reply = (_n: string, i: Act) => { c.calls.push("harbor"); return i.op ? c.harbor.act(i) : c.harbor.v(i.key); }; const x = await outside(t, { own: "harbor", copies: { harbor: null } });
+  c.kiln.act(held7); await (await x.view(c.o.route())).shows("held"); const sheet = await x.view(null); c.calls.length = 0;
+  for (const a of [{ op: "submit", event: "approve" }, { op: "undo", hold: "h7" }, { op: "summary", summary: "More." }]) assert.match(await sheet.act(a as Act), /isn't connected/);
+  assert.deepEqual(c.calls, []); assert.equal(c.harbor.log.length, 0); assert.equal(x.cached()?.host, "kiln"); assert.equal(x.cached()?.held?.state, "held");
+});
+for (const undo of [true, false]) test(`the PR sheet asks about a review held on another computer${undo ? ", and takes it back," : ""} there, never on its own`, async t => {
+  const c = twoComputers(); await c.hear(true); const lands = (h: "harbor" | "kiln") => async (_: unknown, i: Act) => { c.calls.push(`${h} ${i.op ?? "ask"}`); return i.op ? c.net[h].act(i) : c.net[h].ask(i.key); };
+  host.rpc.reply = (_n: string, i: Act) => lands("harbor")(null, i); const x = await outside(t, { own: "harbor", copies: { harbor: lands("harbor"), kiln: lands("kiln") } });
+  c.kiln.act(held7); await (await x.view(c.o.route())).shows("held"); const sheet = await x.view(null); c.calls.length = 0;
+  await x.again(); assert.equal(sheet.failed, false); if (undo) { assert.equal(await sheet.act({ op: "undo", hold: "h7" }), "ok"); assert.equal(c.kiln.has[A], undefined); }
+  else { c.kiln.send(A); await x.again(); await sheet.shows("sent"); }
+  assert.deepEqual(c.calls, ["kiln ask", undo ? "kiln undo" : "kiln ask"]); assert.equal(c.harbor.log.length, 0);
+});
+test("a held review the PR sheet read or gave first says which computer it is on, so the page goes there for it", async t => {
+  const c = twoComputers(); await c.hear(true); host.rpc.reply = (_n: string, i: Act) => i.op ? c.harbor.act(i) : c.harbor.v(i.key); const x = await outside(t, { own: "harbor", copies: { harbor: null, linden: null } });
+  const sheet = await x.view(null); assert.equal(await sheet.act({ op: "hold", event: "approve", head: "sha41", hold: "h7" }), "ok"); assert.equal(x.cached()?.host, "harbor"); await x.again(); assert.equal(x.cached()?.host, "harbor");
+  const page = await x.view(c.o.route()); c.calls.length = 0; assert.equal(await page.act({ op: "undo", hold: "h7" }), "ok"); assert.deepEqual(c.calls.filter(l => l.startsWith("kiln")), []); assert.equal(c.harbor.has[A], undefined);
+});
+for (const [sent, late, stays] of [["Fix this", "Fix this.", "Fix this."], ["I think", "I thinking it over again.", "I thinking it over again."], ["Fix this", "Fix this\nAnd that.", "And that."], ["Fix this", "Fix this", ""]] as const) test(`typed after the verdict, "${sent}" then ${JSON.stringify(late)}: only whole words that went are cut off`, async t => {
+  const m = real(), w = onNet(m), s = await open(t, w); await s.press("Comment"); await s.type(sent); const type = s.typing(); await s.press("Comment"); await s.settle(() => type(late)); m.send(A); await minutes(s, 3); assert.equal(m.sum[A], stays);
+});
+test("a verdict refused while the session was closed says why when it is opened again", async t => {
+  const m = real(), w = onNet(m), s = await open(t, w); const slow = later<void>(); s.worker.act = async a => { await slow.p; if (a.op === "hold") throw new Error("The commit you saw isn't the newest any more."); return m.act(a); };
+  await s.press("Comment"); await s.type("One thing."); await s.press("Comment"); await s.leave(); slow.ok(); await s.settle(); const n = await open(t, { beside: s, ...w }); await n.pass(5000); if (/2 of 2/.test(n.texts())) await n.press("Back (K)");
+  assert.match(n.texts(), /Not sent: The commit you saw isn't the newest any more\./); await n.press("Comment"); assert.equal(n.field(), "One thing.");
 });
 
 /**
  * The class of all of the above: typing, saving, sending, undoing, skipping, a view rebuilt and a connection that comes and
  * goes, in random orders with fixed seeds. In the end every word typed is with the worker or went out, and none is both.
  */
-test("in random orders no word is lost and none that went comes back", async t => {
+for (const two of [false, true]) test(`in random orders no word is lost and none that went comes back${two ? ", over two computers" : ""}`, async t => {
   const bad: string[] = [];
   for (let seed = FROM; seed < FROM + SEEDS; seed++) {
-    let x = seed * 7919 + 13; const rnd = (n: number) => { x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff; return (x >> 8) % n; };
+    let z0 = seed * 7919 + 13; const rnd = (n: number) => { z0 = (Math.imul(z0, 1103515245) + 12345) & 0x7fffffff; return (z0 >> 8) % n; };
     const nets = ["ok", "lost", "unanswered", "slow", "late"] as const, early = seed % 2 === 1;
-    const m = real(), w = onNet(m), out: string[] = [], typed: string[] = [], steps: string[] = [];
-    if (early) { if (rnd(2)) { m.sum[A] = "w0."; typed.push("w0."); } w.net = nets[rnd(5)]!; steps.push(w.net); } let s = await open(t, w);
-    const goes = () => { if (m.has[A]?.state === "held") out.push(m.sum[A] ?? ""); m.send(A); }, first = () => /1 of 2/.test(s.texts());
-    for (let i = 0; i < 14; i++) { const r = rnd(13), box = s.field() !== undefined;
+    const x = two ? twoComputers() : null, m = x?.kiln ?? real(), w = x?.net.kiln ?? onNet(m), io = x?.o ?? w; let on = true; await x?.hear(true); const out: string[] = [], typed: string[] = [], steps: string[] = [];
+    if (early) { if (rnd(2)) { m.sum[A] = "w0."; typed.push("w0."); } w.net = nets[rnd(5)]!; steps.push(w.net); } let s = await open(t, io);
+    const goes = () => { for (const c of x ? [m, x.harbor] : [m]) { if (c.has[A]?.state === "held") out.push(c.sum[A] ?? ""); c.send(A); } }, first = () => /1 of 2/.test(s.texts());
+    for (let i = 0; i < 14; i++) { const r = rnd(x ? 16 : 13), box = s.field() !== undefined;
       if (r < 4 && first() && !/Not known yet|Taking back|New commits/.test(s.texts())) { if (!box) { if (s.off("Comment")) continue; await s.press("Comment"); } if (s.field() === undefined) continue; const word = `w${typed.length}.`; await s.type(`${s.field()} ${word}`.trim()); typed.push(word); steps.push(word); }
       else if (r === 4) { steps.push("pause"); await s.pass(1200); }
       else if (r === 5 && box) { steps.push("close"); await s.press("Close"); }
@@ -463,14 +570,16 @@ test("in random orders no word is lost and none that went comes back", async t =
       else if (r === 7 && /Undo/.test(s.texts())) { steps.push("undo"); await s.press("Undo"); }
       else if (r === 8) { steps.push("move"); await s.press(!first() ? "Back (K)" : /\| Next \|/.test(s.texts()) ? "Next" : "Skip"); }
       else if (r === 9) { const net = nets[rnd(5)]!; steps.push(net); if (net === "ok") { w.ok(); await s.settle(); } else w.net = net; }
-      else if (r === 10) { steps.push("rebuilt"); await s.leave(); s = await open(t, { again: true, ...w }); }
+      else if (r === 10) { steps.push("rebuilt"); await s.leave(); s = await open(t, { again: true, ...io }); }
       else if (r === 12 && box && first()) { // a verdict, then away and back while it is on its way and the first ask waits or is lost
-        const [one, two] = [nets[rnd(5)]!, nets[1 + rnd(4)]!]; steps.push(`send ${one}, left, back ${two}`); w.net = one; await s.press("Comment"); await s.leave(); w.net = two; s = await open(t, { ...(rnd(2) ? { again: true } : { beside: s }), ...w });
+        const [one, two] = [nets[rnd(5)]!, nets[1 + rnd(4)]!]; steps.push(`send ${one}, left, back ${two}`); w.net = one; await s.press("Comment"); await s.leave(); w.net = two; s = await open(t, { ...(rnd(2) ? { again: true } : { beside: s }), ...io });
         for (let k = rnd(4); k > 0; k--) await s.press(!first() ? "Back (K)" : /\| Next \|/.test(s.texts()) ? "Next" : "Skip"); if (rnd(2)) await s.pass(1200); }
+      else if (r > 13) { const yes = !!rnd(2); steps.push(`${yes ? "" : "not "}heard`); await x!.hear(yes); }
+      else if (r === 13) { on = !on; steps.push(on ? "online" : "offline"); await x!.join(on, s); }
       else if (r === 11) { steps.push("goes"); goes(); await s.pass(2000); }
     }
-    w.ok(); await s.settle(); await minutes(s, 8); await s.leave(); const z = await open(t, { again: true, ...w }); await minutes(z, 8); await z.leave();
-    const there = m.sum[A] ?? "", gone = typed.filter(k => ![there, ...out].join(" ").includes(k)), twice = typed.filter(k => [there, ...out].join(" ").split(k).length > 2);
+    await x?.hear(true); await x?.join(true, s); w.ok(); await s.settle(); await minutes(s, 8); await s.leave(); const z = await open(t, { again: true, ...io }); await minutes(z, 8); await z.leave();
+    const there = [m, ...x ? [x.harbor] : []].map(c => c.sum[A] ?? "").join(" "), gone = typed.filter(k => ![there, ...out].join(" ").includes(k)), twice = typed.filter(k => [there, ...out].join(" ").split(k).length > 2);
     if (gone.length || twice.length) bad.push(`${seed}: gone ${gone} twice ${twice} there "${there}" out ${JSON.stringify(out)} after ${steps.join(", ")}`);
     t.mock.timers.reset(); t.mock.restoreAll();
   }
@@ -506,4 +615,19 @@ test("a PR is marked read once it was on screen for a second; the one drawn ahea
   await s.pass(500); assert.deepEqual(s.seen, []);
   await s.press("Skip"); await s.pass(900); assert.deepEqual(s.seen, []);
   await s.pass(200); assert.deepEqual(s.seen, [B]);
+});
+
+test("back in a session whose reviewed PR has left every list: it is still in the queue, and the session ends with it", async t => {
+  const m = real(), s = await open(t, { act: a => m.act(a), ask: k => m.v(k) }); await s.press("Approve"); assert.equal(holds(s.writes).length, 1); const title = s.prs[0]!.title; await s.leave();
+  const b = await open(t, { again: true, prs: [s.prs[1]!], act: a => m.act(a), ask: k => m.v(k) });
+  await b.press("1 of 2 done, show the list"); assert.ok(b.texts().includes(title), "in the queue"); await b.press("1 of 2 done, show the list"); await b.press("Approve"); assert.match(b.texts(), /2 reviewed, none left/); assert.ok(b.texts().includes(title), "on the end page"); assert.ok(b.texts().includes("#41")); await b.leave();
+});
+
+test("the version on screen is what was read: not a newer one that came meanwhile, until the developer looks at it", async t => {
+  const { s } = await openReal(t), was = s.prs[0]!.updatedAt; await s.pass(100); await s.update(push(s)); await s.pass(1500); assert.deepEqual(s.seenAt, [[A, was]]);
+  await s.press("New commits came in. Show them"); await s.pass(1500); assert.deepEqual(s.seenAt.at(-1), [A, NOW + 5]); await s.leave();
+});
+test("words that couldn't be saved are tried again for as long as it takes, also after leaving", async t => {
+  let off = true; const { m, s } = await openReal(t, { onAct: (m, a) => off && a.op === "summary" ? lost() : m.act(a) }); await s.press("Comment"); await s.type("Is this needed?"); await s.leave();
+  for (let i = 0; i < 20; i++) await s.pass(60_000); const tried = s.writes.length; assert.ok(tried > 8, String(tried)); off = false; await s.pass(60_000); assert.equal(m.sum[A], "Is this needed?"); const done = s.writes.length; await s.pass(600_000); assert.equal(s.writes.length, done, "saved: no more");
 });

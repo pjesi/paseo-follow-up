@@ -61,7 +61,7 @@ export type PrReviewsDeps = {
 /** `words`: the submitted reviews' words and commits too, to look for one whose sending was cut off. */
 export const reviewQuery = (number: number, words = false) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${Math.trunc(number)}) { id state headRefOid viewerDidAuthor body
   submitted: reviews(states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED], last: 50) { pageInfo { hasPreviousPage } nodes { id state submittedAt viewerDidAuthor${words ? " url body commit { oid }" : ""} } }
-  reviews(states: [PENDING], first: 5) { nodes { id body viewerDidAuthor comments { totalCount } } }
+  reviews(states: [PENDING], first: 5) { nodes { id body viewerDidAuthor commit { oid } comments { totalCount } } }
   files(first: 100) { nodes { path changeType } } } } }`;
 // The commit and the verdict are written into the query text (RepoApi.graphql sends string values only): the commit a
 // checked hex object id, the verdict one of GITHUB_EVENT's three words.
@@ -76,7 +76,7 @@ const submitPending = (event: string) => `mutation($review: ID!, $body: String!)
 /** The developer's own pending review in a PR read (GitHub shows a pending review only to its author). */
 export function pendingOf(pr: Node | undefined): PendingReview | null {
   const n = (pr?.reviews?.nodes ?? []).find((r: Node) => r && typeof r.id === "string" && r.viewerDidAuthor !== false);
-  return n ? { id: n.id, comments: Number(n.comments?.totalCount) || 0, body: String(n.body ?? "") } : null;
+  return n ? { id: n.id, comments: Number(n.comments?.totalCount) || 0, body: String(n.body ?? ""), ...(n.commit !== undefined ? { commit: String(n.commit?.oid ?? "") } : {}) } : null;
 }
 
 /** The submitted reviews in the order they were submitted: one started long ago may have gone last. */
@@ -232,7 +232,7 @@ export class PrReviews {
       return { ...base, event, head: pinned, onGithub: theirs,
         body: lab ? gitlabPlanBody(parsePrKey(a.key)!.repo, summary, comments, pr.body, event, theirs) : reviewBody(summary, pr.files.length ? [] : comments, pr.body, pr.pending?.body),
         ...(threads.length ? { threads } : {}),
-        refused: blocked ?? local ?? reviewRefusal({ key: a.key, event, mine: pr.mine, open: pr.open, pinned, head: pr.head, comments: comments.length, onGithub: theirs, summary, exact: a.op === "hold" }) };
+        refused: blocked ?? local ?? reviewRefusal({ key: a.key, event, mine: pr.mine, open: pr.open, pinned, head: pr.head, comments: comments.length, onGithub: theirs, summary, exact: a.op === "hold", startedOn: pr.pending?.commit }) };
     }
     return { ...base, onGithub: this.d.kept?.(a.key)?.pending?.comments ?? 0, refused: blocked ?? local };
   }
@@ -281,7 +281,8 @@ export class PrReviews {
     const d = all[a.key];
     const local = this.localRefusal(a, d) ?? await this.heldRefusal(a);
     if (local) throw new Error(local);
-    const draft: ReviewDraft = d ?? { summary: "", head: a.head ?? "", comments: [], at: this.now() };
+    // As it is now: something else may have changed it since the first look.
+    const draft: ReviewDraft = (this.value ?? all)[a.key] ?? { summary: "", head: a.head ?? "", comments: [], at: this.now() };
     const put = (next: ReviewDraft | null) => { const n = { ...(this.value ?? all) }; if (next && (next.comments.length || next.summary.trim())) n[a.key] = next; else delete n[a.key]; this.save(n); };
     switch (a.op) {
       case "add": {
@@ -326,6 +327,8 @@ export class PrReviews {
         // What can be said without asking GitHub is said now; the rest when it is sent.
         const why = reviewRefusal({ key: a.key, event, mine: undefined, open: true, pinned: a.head!, head: a.head!, comments: draft.comments.length, onGithub: this.d.kept?.(a.key)?.pending?.comments ?? 0, summary });
         if (why) throw new Error(why);
+        // Undone while the above was looked up: whatever was written since stays as it is.
+        if (a.hold && this.held.isTaken(a.hold)) break;
         // The words are the PR's unsent review until GitHub has them, so Undo and a failure have nothing to put back.
         put({ ...draft, summary, at: this.now() });
         await this.held.hold({ key: a.key, event, head: a.head!, summary, ...(a.hold ? { id: a.hold } : {}), by: actorBy(actor), ...(actor.kind === "agent" && actor.title ? { byName: actor.title } : {}) });
@@ -364,7 +367,7 @@ export class PrReviews {
     const summary = a.summary ?? draft.summary;
     const pinned = a.head ?? draft.head ?? pr.head;
     const theirs = this.theirs(pr, draft.comments);
-    const why = reviewRefusal({ key: a.key, event, mine: pr.mine, open: pr.open, pinned: pinned || pr.head, head: pr.head, comments: draft.comments.length, onGithub: theirs, summary, exact: !!held });
+    const why = reviewRefusal({ key: a.key, event, mine: pr.mine, open: pr.open, pinned: pinned || pr.head, head: pr.head, comments: draft.comments.length, onGithub: theirs, summary, exact: !!held, startedOn: pr.pending?.commit });
     if (why) throw new Error(why);
     if (forgeOf(parsePrKey(a.key)!.repo) === "gitlab") {
       // Invariant 410: draft notes, one publish with the verdict's state, then Approve pinned to the head seen.
