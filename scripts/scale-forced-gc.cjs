@@ -32,6 +32,7 @@ if (process.env.FU_READ_AT && process.argv.some(a => /plugin-process/.test(a))) 
   ages.forEach((s, i) => setTimeout(() => { try { gc(); } catch {} setTimeout(() => { try {
     const m = process.memoryUsage(), roll = Object.fromEntries(fs.readFileSync("/proc/self/smaps_rollup", "utf8").split("\n").map(l => /^(\w+):\s+(\d+) kB/.exec(l)).filter(Boolean).map(x => [x[1], x[2] / 2 ** 10]));
     fs.appendFileSync(`${out}/read-${process.pid}.jsonl`, JSON.stringify({ s, up: process.uptime(), m, roll, stat: v8.getHeapStatistics(), spaces: v8.getHeapSpaceStatistics().map(x => [x.space_name, x.space_size, x.space_used_size]), handles: process.getActiveResourcesInfo().length }) + "\n");
+    try { fs.appendFileSync(`${out}/arena-${process.pid}.jsonl`, JSON.stringify({ s, arenas: require("./arena-walk.cjs")() }) + "\n"); } catch (e) { fs.appendFileSync(`${out}/err.txt`, "arena " + e + "\n"); }
     fs.writeFileSync(`${out}/smaps-${process.pid}-${s}.txt`, fs.readFileSync("/proc/self/smaps"));
     if (process.env.FU_SNAP && i === ages.length - 1) v8.writeHeapSnapshot(`${out}/${process.pid}.heapsnapshot`);
   } catch (e) { fs.appendFileSync(`${out}/err.txt`, String(e) + "\n"); } }, 1e4).unref(); }, s * 1e3).unref());

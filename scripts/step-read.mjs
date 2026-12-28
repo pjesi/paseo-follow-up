@@ -12,4 +12,5 @@ for (const r of w.rows) {
   }
   console.log(`STEP-READ ${JSON.stringify({ tree, s: r.s, m: Object.fromEntries(Object.entries(r.m).map(([a, b]) => [a, +(b / M).toFixed(2)])), anon: +r.roll.Anonymous.toFixed(1), physical: +(r.stat.total_physical_size / M).toFixed(1), malloced: +(r.stat.malloced_memory / M).toFixed(2), handles: r.handles, spaces: r.spaces.map(([a, b, c]) => [a, +(b / M).toFixed(1), +(c / M).toFixed(1)]), kinds: Object.fromEntries(Object.entries(kinds).map(([a, [b, c]]) => [a, [+b.toFixed(1), c]])) })}`);
 }
+try { for (const l of readFileSync(`${dir}/arena-${w.pid}.jsonl`, "utf8").trim().split("\n")) console.log(`STEP-ARENA ${JSON.stringify({ tree, ...JSON.parse(l) })}`); } catch (e) { console.log(`STEP-NOARENA ${tree} ${e.message}`); }
 console.log(`STEP-PID ${w.pid}`);
