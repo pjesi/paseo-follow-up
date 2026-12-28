@@ -252,7 +252,7 @@ export const rankerStateSchema = z.object({
 export type RankerState = z.infer<typeof rankerStateSchema>;
 const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, planTried: null, due: 0, prev: {}, model: null, calendar: null, parts: {}, changed: [] };
 /** Rankings `changed` keeps: over a week of an hourly ranking's workdays. */
-const CHANGED_KEPT = 100;
+const CHANGED_KEPT = 80;
 
 export type RankTrigger = "schedule" | "manual" | "overseer";
 export type RankResult = {

@@ -111,7 +111,7 @@ Rules:
 - Use only facts in the material. Never invent a key, a person, a date or a url.`;
 
 // No vowels, no 0/1/l/o: a code never spells a word or reads two ways.
-const CODE_FIRST = "bcdfghjkmnpqrstvwxz", CODE_REST = `${CODE_FIRST}2456789`;
+const CODE_FIRST = "bcdfghjkmnpqrstvwxz", CODE_REST = "bcdfghjkmnpqrstvwxz2456789";
 /**
  * The short code the prompt and the reply name each workspace by (ranking-reads-what-it-needs). Not a row number: two
  * codes always differ in at least two places, so a slip of the model's names no workspace, which `decodeReply` drops

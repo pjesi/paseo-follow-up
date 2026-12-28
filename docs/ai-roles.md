@@ -536,7 +536,7 @@ it answers itself, bigger work goes to a new workspace.
   no link is sent, the code adds it from the issue or PR a source's label names. Rows go by a short code (`rankCodes`), two
   codes always at least two characters apart, so a slip names no workspace: `decodeReply` drops an unknown code and the log
   counts it, with the live workspaces the reply left out.
-- **Which part changed** (`rankParts`): `ranker.json` keeps, for the last 100 rankings, the names of the parts that changed
+- **Which part changed** (`rankParts`): `ranker.json` keeps, for the last rankings (`CHANGED_KEPT`), the names of the parts that changed
   since the ranking before ("asks", "checks", "merged and closed PRs"), never what is in them. It decides nothing yet.
 - **Replies are kept item by item** (invariant 957, `ranker-reply-kept-item-by-item`). `parseJsonReply` repairs almost-JSON
   (a stray closer, a trailing comma, a cut-off end; `repairJson`). `rankReplySchema` keeps every item with a workspace code and a
