@@ -470,7 +470,9 @@ it answers itself, bigger work goes to a new workspace.
     `tests/setting-rules.test.ts` fails on a new tool or field that is on neither.
   - **What is judged is the whole change**: the rule, the card's words and the save all read it with the saved parts filled
     in (`server/saved-parts.ts`), so a field that moves because another was named (a role's model when its provider
-    changes, a New action's mode when none is given) is judged and shown too.
+    changes, a New action's mode when none is given) is judged and shown too. What an agent may do changes also when it
+    starts or stops copying another one, and when it has no mode of its own and moves to another provider, whose default
+    counts then. `set_display` is judged at its confirm on what is set then, as the save will write it.
   - **At its confirm** (`changeSetting`; `set_auto_send`, `clear_hold` and `track`, which act at once, as they are called): any field that starts something puts the
     whole call on a card, whatever was said. Otherwise it is done when the developer wrote something this turn
     (`TheirWord.wrote`: no pick, notice, quote or other agent's words), and is a card when they didn't or the chat can't be read.

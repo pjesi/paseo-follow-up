@@ -651,16 +651,21 @@ export class AgentActions {
     if (!parsed.success) throw new Error(`set_display: ${parsed.error.issues.map(i => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
     const was = (k: string, set = current.values) => k === "enable_follow_up_sidebar_row" ? followUpRowOn(set) : set[k] ?? (k === "home_sort" ? DEFAULT_SORT : k === "sidebar_sort" ? set.home_sort ?? DEFAULT_SORT : k === "home_view" ? DEFAULT_HOME_VIEW : k === "home_active" || k === "sidebar_active" ? "any" : k === "home_detail_fraction" ? HOME_DETAIL_DEFAULT : k === "catch_up_rail_fraction" ? CATCH_UP_RAIL_DEFAULT : k === "search_shortcut" ? DEFAULT_SEARCH_SHORTCUT : k === "open_workspace_on" ? DEFAULT_OPEN_WORKSPACE_ON : k === "header_button_opens" ? DEFAULT_HEADER_BUTTON_OPENS : k === "prs_files_view" ? DEFAULT_FILES_VIEW : k === "view_choices" ? {} : k === "language" ? SAME_AS_PASEO : k === "sidebar_rows" ? "one" : undefined);
     const changes = Object.entries(values).filter(([k, v]) => JSON.stringify(was(k)) !== JSON.stringify(v)).map(([key, to]) => ({ key, from: was(key), to }));
-    const planId = changes.length ? this.plan(caller, "set_display", began => changeSetting(this.d.settings, caller, "set_display", { args: { values: called }, change: Object.fromEntries(changes.map(c => [c.key, c.to])), before: async () => { const now = (await this.d.display!.read()).values; return Object.fromEntries(changes.map(c => [c.key, was(c.key, now)])); } }, async () => {
-      const now = await this.d.display!.read(), values = onto(now.values);
-      const { showSidebar: _old, ...kept } = now.values;
-      began?.();
-      await this.d.display!.write(now.revision, { ...(values.enable_follow_up_sidebar_row !== undefined ? kept : now.values), ...values });
-      // Saved only over the revision just read, so what that held is what this replaced.
-      noteWrite(Object.fromEntries(Object.keys(values).map(k => [k, was(k, now.values)])), values);
-      await this.note(caller, caller, "set_display");
-      return { changed: Object.keys(values).filter(k => JSON.stringify(was(k, now.values)) !== JSON.stringify(values[k])), values: { ...now.values, ...values } };
-    })) : null;
+    const planId = changes.length ? this.plan(caller, "set_display", async began => {
+      // Judged on what is set at the confirm, as the save will write it: a switch turned off since the dry run is turned on by it.
+      const judged = (await this.d.display!.read()).values, will = onto(judged), keys = Object.keys(will).filter(k => JSON.stringify(was(k, judged)) !== JSON.stringify(will[k]));
+      return changeSetting(this.d.settings, caller, "set_display", { args: { values: called }, change: Object.fromEntries(keys.map(k => [k, will[k]])), before: async () => Object.fromEntries(keys.map(k => [k, was(k, judged)])) }, async () => {
+        const now = await this.d.display!.read(), values = onto(now.values);
+        if (Object.keys({ ...will, ...values }).some(k => JSON.stringify(was(k, now.values)) !== JSON.stringify(was(k, judged)))) throw new Error("set_display: one of these settings was changed just now. Nothing was saved; call it again.");
+        const { showSidebar: _old, ...kept } = now.values;
+        began?.();
+        await this.d.display!.write(now.revision, { ...(values.enable_follow_up_sidebar_row !== undefined ? kept : now.values), ...values });
+        // Saved only over the revision just read, so what that held is what this replaced.
+        noteWrite(Object.fromEntries(Object.keys(values).map(k => [k, was(k, now.values)])), values);
+        await this.note(caller, caller, "set_display");
+        return { changed: Object.keys(values).filter(k => JSON.stringify(was(k, now.values)) !== JSON.stringify(values[k])), values: { ...now.values, ...values } };
+      });
+    }) : null;
     return { dryRun: true, planId, changes, next: planId ? `Only when the developer asked for this: call set_display with confirm=true and planId=${planId}.` : "Nothing changes." };
   }
 

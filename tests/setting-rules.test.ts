@@ -140,6 +140,12 @@ test("what a call doesn't name but changes is judged too, and what it leaves as 
   assert.match(startsOf("set_agent_setting", { role: "overseer", entry: { provider: "codex" } }, free, world()).join(), /may do without asking then changes/, "another provider, its own mode");
   const codex = withSaved({ ...agents, roles: agents.roles.map(r => r.role === "overseer" ? { ...r, provider: "codex", mode: null } : r) });
   assert.match(startsOf("set_agent_setting", { role: "overseer", entry: { provider: "claude" } }, codex, world()).join(), /may do without asking then changes/, "no mode saved, and Claude's default lets it do more");
+  // No mode of its own on either side: each provider has its own default for what it may do.
+  const loose = (role: string, saved: object, entry: object) => startsOf("set_agent_setting", { role, entry }, { roles: [{ role }], saved: { [role]: saved }, catalog: null }, world()).join();
+  assert.match(loose("overseer", { provider: "codex" }, { provider: "opencode" }), /may do without asking then changes/);
+  assert.equal(loose("about", { provider: "codex" }, { provider: "opencode" }), "", "a job that only writes text has no permissions");
+  // Copying another agent or not decides its permissions, either way.
+  for (const role of ["recovery", "dispatch"]) assert.match(loose(role, {}, { same: false }), /its own permissions/, role);
   // An action of New: its mode is its own, else its provider's default, else New's agent's.
   const now = { actions: [action, { ...action, id: "bare", agent: null }] }, save = (id: string, agent: object | null) => startsOf("set_dispatch_actions", { change: { op: "upsert", action: { ...action, id, agent } } }, now, world());
   for (const [id, agent] of [["tidy", null], ["bare", { provider: "claude" }], ["bare", { mode: "full" }], ["tidy", { mode: "full" }]] as const) assert.match(save(id, agent).join(), /may do without asking then changes/, `${id} ${JSON.stringify(agent)}`);

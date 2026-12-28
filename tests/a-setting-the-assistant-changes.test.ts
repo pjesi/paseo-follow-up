@@ -195,3 +195,23 @@ test("the card of a change whose dry run lists its values says what starts from 
   assert.match(await said("set_dispatch_actions", upsert(null)), /without asking then changes/, "New's own agent, with its mode");
   assert.deepEqual(a.w.calls, [], "nothing was saved");
 });
+
+test("a role that stops copying another agent gets its own permissions: a card, both ways", async t => {
+  const a = await assistant(t); a.w.chat = [{ user: "Recovery should have its own agent." }];
+  const out = await a.set("set_agent_setting", { role: "recovery", entry: { same: false } });
+  assert.match(JSON.stringify((await a.f.question(out.card!)).options[0]), /own permissions, not the ones of the agent it copied/);
+  assert.equal((await a.agents.all()).recovery.same, true, "nothing before the press");
+  await a.press(out.card!);
+  assert.equal((await a.agents.all()).recovery.same, false);
+});
+
+test("a display switch turned off after the dry run isn't turned on again without a press", async t => {
+  const a = await assistant(t), args = { values: { enable_trust_bypass: true, home_sort: "recent" } };
+  a.display.values = { home_sort: "priority", enable_trust_bypass: true };
+  a.w.chat = [{ user: "Sort Home by recent, and keep auto-approve as it is." }];
+  const { planId } = await a.mine.run(a.ME, "set_display", args) as { planId: string };
+  a.display.values = { ...a.display.values, enable_trust_bypass: false }; a.display.revision++;
+  const out = await a.mine.run(a.ME, "set_display", { ...args, confirm: true, planId }) as Reply;
+  assert.ok(out.card, "what the save would write now is what is judged");
+  assert.deepEqual([a.display.values.enable_trust_bypass, a.display.values.home_sort], [false, "priority"]);
+});

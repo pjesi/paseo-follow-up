@@ -1,3 +1,4 @@
+import { isJobRole } from "../shared/agent-settings";
 import { andList, type DispatchAction } from "../shared/dispatch";
 import { FEATURES, featureById } from "../shared/features.mjs";
 import { changedValues, jsonSize, PLAN_CHANGES_MAX, VALUE_MAX } from "../shared/plan-change";
@@ -94,11 +95,14 @@ const CADENCE = ["off", "4h", "2h", "1h"];
 // ---------- agents ----------
 
 const MORE_RUNS = "That agent then runs more by itself.";
+const MAY = "What that agent may do without asking then changes.";
 const roleRules: Record<string, Rule> = {
   provider: null, model: null, thinking: null, renameWords: null, renameChars: null,
-  mode: "What that agent may do without asking then changes.", same: on("That agent then runs with another one's settings, the permissions too."),
+  mode: MAY, same: to => to === true ? "That agent then runs with another one's settings, the permissions too." : "That agent then runs with its own permissions, not the ones of the agent it copied.",
   dailyCap: up(MORE_RUNS), maxPromptChars: up("That agent is then sent more at once."), cadenceMinutes: down(MORE_RUNS),
 };
+/** With no mode of its own before and after, another provider's default decides what the agent may do. A job that only writes text has none. */
+const ownDefault = (to: Args, was: Args | undefined) => to.provider !== undefined && differs(to.provider, was?.provider) !== undefined && !to.mode && !was?.mode && !(was && isJobRole(was.role)) ? MAY : null;
 const LANDED = "Follow-up then closes tasks by itself.", SAID = "Follow-up then says to agents by itself what was only logged before.";
 const FOLLOWS = "Follow-up then follows it.", SENDS = "Follow-up then sends its repairs to agents by itself.";
 const rowRules: Record<string, Rule> = { workspaceId: null, follow: on(FOLLOWS), enable_auto_sends: on(SENDS) };
@@ -151,7 +155,7 @@ export const SETTINGS: Partial<Record<AgentTool, Setting>> = {
       entry: moved ? { ...now, ...moved.was } : now, agent_messages_per_hour: before.agentMessagesPerHour, landed_closes: landed && { dry_run: landed.dryRun, settle_hours: landed.settleHours, release_sources: landed.releaseSources },
       turn_dispositions: before.turnDispositions && { dry_run: before.turnDispositions.dryRun }, task_updates: before.taskUpdates && { dry_run: before.taskUpdates.dryRun }, outdated_asks: before.outdatedAsks && { dry_run: before.outdatedAsks.dryRun } } : {} };
   }, {
-    role: null, entry: (to, was, view) => to === null ? "That agent then runs with the defaults, which may allow more." : (each(roleRules) as (...a: unknown[]) => string | null)(to, was, view),
+    role: null, entry: (to, was, view) => to === null ? "That agent then runs with the defaults, which may allow more." : [ownDefault(to, was), (each(roleRules) as (...a: unknown[]) => string | null)(to, was, view)].filter(Boolean).join(" ") || null,
     agent_messages_per_hour: up("Agents then write to a main agent more often before Follow-up says so."),
     landed_closes: (to, was, view) => to === null ? null : (each({ dry_run: v => v === false ? LANDED : null, settle_hours: down("Follow-up then closes tasks sooner by itself."), release_sources: "Follow-up then reads those releases and closes tasks on them by itself." }) as (...a: unknown[]) => string | null)(to, was, view),
     turn_dispositions: to => to?.dry_run === false ? SAID : null, task_updates: to => to?.dry_run === false ? SAID : null,
