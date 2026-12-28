@@ -457,7 +457,7 @@ it answers itself, bigger work goes to a new workspace.
     before it sends, starts or saves (`began`), also between two pull requests and after a message's delivery is noted, and stops there. So "not done" stays
     true, and one that had begun is "nobody knows". A new card whose dry run doesn't answer in time asks for a new plan.
   - **A note or a picture** with the press: nothing runs, and the Assistant reads it and does it itself. While Paseo is away the press stays due and is tried again.
-- <a id="settings-on-their-word"></a>**Settings: done when they asked, and a press for what starts something** (`a-setting-that-starts-something-takes-a-press`,
+- <a id="settings-on-their-word"></a>**Settings: done when they asked, and a press for what starts something** (invariant 1505, `a-setting-that-starts-something-takes-a-press`,
   `server/setting-rules.ts`, `server/setting-gate.ts`). Only for the Assistant; every other agent's calls run as they did.
   - **The rule for each field** is in `SETTINGS`: null when it can be set back and nothing more happens by itself, else the
     sentence of what starts. What counts is what can happen by itself afterwards, so turning off a review, a hold, a dry
