@@ -34,6 +34,7 @@ import { priorityInputSchema, type Priority } from "../shared/priorities";
 import type { AboutView } from "../shared/about";
 import { ROLE_INFO, roleSummary, type RoleConfig } from "../shared/agent-settings";
 import { DISPLAY_TOOLS, RPC_TOOLS, imagePaths, type RpcTool } from "./agent-parity";
+import { withoutNulls } from "./rpc-bridge";
 import { readImageFiles } from "./image-store";
 import { base64Bytes, imageLine, imagesPlanLine, wordsOrImages, type ImageLineKind } from "../shared/images";
 
@@ -416,9 +417,9 @@ export class AgentActions {
   }
 
   private async dispatch(caller: string, tool: AgentTool, raw: unknown, carries?: Record<string, unknown>): Promise<unknown> {
-    const parsed = TOOL_INPUT[tool].safeParse(raw ?? {});
+    const { input, back } = withoutNulls(RPC_TOOL.get(tool)?.rpc ?? "", raw ?? {}), parsed = TOOL_INPUT[tool].safeParse(input);
     if (!parsed.success) throw new Error(`${tool}: ${parsed.error.issues.map(i => `${i.path.join(".") || "arguments"} ${i.message}`).join("; ")}`);
-    const args = parsed.data as Record<string, any>;
+    const args = back(parsed.data) as Record<string, any>;
     if (PLANNED_TOOLS.includes(tool) && args.confirm) return this.confirm(caller, tool, args.planId);
     const rpcTool = RPC_TOOL.get(tool);
     if (rpcTool) return this.runRpc(caller, rpcTool, args, carries);
@@ -560,8 +561,9 @@ export class AgentActions {
         next: `Only when the developer asked for this: call ${t.name} with confirm=true and planId=${planId} within 5 minutes to send them the request.` };
     }
     // Invariant 264: the confirm answers with what changed against the read just before it ran, never the whole config.
+    const going = t.pin ? { ...(checked as Record<string, unknown>), ...t.pin(before) } : checked;
     const setting = { args: given, change: own as Record<string, unknown>, before: async () => t.before ? await readBefore() as Record<string, any> : null };
-    const planId = this.plan(caller, t.name as AgentTool, began => changeSetting(this.d.settings, caller, t.name as AgentTool, setting, along => this.onTheirWord(caller, t.name as AgentTool, checked, async (now = checked, saw) => {
+    const planId = this.plan(caller, t.name as AgentTool, began => changeSetting(this.d.settings, caller, t.name as AgentTool, setting, along => this.onTheirWord(caller, t.name as AgentTool, going, async (now = going, saw) => {
       const was = t.before ? await readBefore().catch(() => null) : undefined;
       began?.();
       const out = await this.d.rpc!.call(t.rpc, along ? { ...(now as Record<string, unknown>), ...along } : now, actor); saw?.(out); await this.note(caller, caller, t.name);
@@ -655,9 +657,9 @@ export class AgentActions {
       began?.();
       await this.d.display!.write(now.revision, { ...(values.enable_follow_up_sidebar_row !== undefined ? kept : now.values), ...values });
       // Saved only over the revision just read, so what that held is what this replaced.
-      noteWrite(Object.fromEntries(changes.map(c => [c.key, was(c.key, now.values)])), Object.fromEntries(changes.map(c => [c.key, values[c.key]])));
+      noteWrite(Object.fromEntries(Object.keys(values).map(k => [k, was(k, now.values)])), values);
       await this.note(caller, caller, "set_display");
-      return { changed: changes.map(c => c.key), values: { ...now.values, ...values } };
+      return { changed: Object.keys(values).filter(k => JSON.stringify(was(k, now.values)) !== JSON.stringify(values[k])), values: { ...now.values, ...values } };
     })) : null;
     return { dryRun: true, planId, changes, next: planId ? `Only when the developer asked for this: call set_display with confirm=true and planId=${planId}.` : "Nothing changes." };
   }

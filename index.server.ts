@@ -3110,8 +3110,9 @@ export default function contribute(host: PluginServerContext) {
   // the page being opened. Nothing loads while none is waiting.
   void ready.then(async () => {
     if (stopped || loadError) return;
-    const held = await readFile(join(directory, "pr-review-held.json"), "utf8").catch(() => "");
-    if (/"state":"(held|sending)"/.test(held) && !stopped) { await prInbox(); await (await prReviews()).held.start(); }
+    // One that can't be read right now may hold some: `start` reads it again later.
+    const held = await readFile(join(directory, "pr-review-held.json"), "utf8").catch(e => (e as NodeJS.ErrnoException).code === "ENOENT" ? "" : null);
+    if ((held === null || /"state":"(held|sending)"/.test(held)) && !stopped) { await prInbox(); await (await prReviews()).held.start(); }
   }).catch(() => undefined);
   let gitlabReviewMade: Promise<import("./server/gitlab-review").GitlabReview> | null = null;
   let prInboxKept: import("./server/pr-inbox").PrInbox | null = null;
@@ -3119,9 +3120,11 @@ export default function contribute(host: PluginServerContext) {
   handle(rpc.prInboxRpc, async ({ fresh, wait, settle }) => { await requireReady(); return (await prInbox()).read({ fresh, wait, settle }); });
   handle(rpc.prInboxBadgeRpc, async () => { await requireReady(); return (await prInbox()).badge(); });
   handle(rpc.prDetailRpc, async ({ key, after, filesAfter, head }) => { await requireReady(); const p = await prInbox(); return after ? { key, body: "", ...await p.threadsPage(key, after) } : filesAfter ? { key, body: "", images: {}, ...await p.filesPage(key, filesAfter) } : { ...await p.detail(key, { head }), review: await (await prReviews()).view(key) }; });
-  handle(rpc.prReviewRpc, async ({ key }) => { await requireReady(); await prInbox(); return (await prReviews()).view(key); });
+  handle(rpc.prReviewRpc, async ({ key, of }) => { await requireReady(); await prInbox(); return (await prReviews()).ask(key, of); });
   handle(rpc.prReviewPlanRpc, async (input, context) => { await requireReady(); await prInbox(); return (await prReviews()).plan(input, actorOf(context)); });
   handle(rpc.prReviewActRpc, async (input, context) => { await requireReady(); await prInbox(); return (await prReviews()).act(input, actorOf(context)); });
+  handle(rpc.prChangedSinceRpc, async input => { await requireReady(); return { files: await (await prInbox()).changedSince(input) }; });
+  handle(rpc.prLineNowRpc, async input => { await requireReady(); return { first: await (await prInbox()).lineNow(input) }; });
   handle(rpc.prLinesRpc, async ({ key, path, open }) => { await requireReady(); return (await prInbox()).lines(key, path, open); });
   handle(rpc.prViewedRpc, async ({ key, path, viewed }) => { await requireReady(); return (await prInbox()).viewed(key, path, viewed); });
   handle(rpc.prPatchRpc, async ({ key, path, also }) => { await requireReady(); const inbox = await prInbox(); return also ? inbox.severalPatches(key, [path, ...also]) : inbox.patch(key, path); });
@@ -3634,7 +3637,12 @@ export default function contribute(host: PluginServerContext) {
   });
   handle(rpc.retryMoveRpc, async () => { await pluginMove.retry(); return updatesView(); });
   handle(rpc.dismissUpdateNoticeRpc, async ({ id }) => { await updater.dismiss(id); return updatesView(); });
-  handle(rpc.agentSettingsRpc, async ({ catalog, fresh }, { paseo }) => { await requireReady(); seen(paseo); return agentSettingsView(!!catalog, !!fresh); });
+  handle(rpc.agentSettingsRpc, async ({ catalog, fresh }, context) => {
+    await requireReady(); seen(context.paseo);
+    const view = await agentSettingsView(!!catalog, !!fresh);
+    // The rows show how a role runs here; a tool's dry run also needs what is saved for it (server/saved-parts.ts).
+    return namesParts(context) ? { ...view, saved: (await agentSettings.load()).file.roles } : view;
+  });
   handle(rpc.setAgentSettingRpc, async ({ role, entry, agent_messages_per_hour: perHour, landed_closes: landedChange, turn_dispositions: dispositionChange, task_updates: updateChange, outdated_asks: outdatedChange }, context) => {
     await requireReady(); seen(context.paseo);
     if (role && entry !== undefined) await agentSettings.save(role, entry, namesParts(context));

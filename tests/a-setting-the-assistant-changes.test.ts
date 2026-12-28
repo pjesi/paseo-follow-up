@@ -20,6 +20,7 @@ import { tempDir, testStore } from "./support/store-temp-dir";
 // a-setting-that-starts-something-takes-a-press: the real tools, the stores they save to, the chat that is read, the card
 // and its press. Invented data only.
 
+const ACTION = { id: "tidy", name: "Tidy", icon: "wrench", description: "", instructions: "Tidy up.", agent: { model: "m-1", mode: "plan" }, workspace: "worktree", branch: "title", follow: { goalFromSource: false, specFromArtifact: false, askWhenPlanReady: false }, appliesTo: ["issue"], hidden: false };
 type Line = { user?: string; assistant?: string; turn?: string };
 type Reply = { ran?: boolean; card?: string; why?: string; next?: string; changed?: { at: string; before: unknown; after: unknown }[] };
 async function assistant(t: Parameters<typeof heldFixture>[0] & Parameters<typeof tempDir>[0]) {
@@ -28,10 +29,11 @@ async function assistant(t: Parameters<typeof heldFixture>[0] & Parameters<typeo
   await f.parts.store.mutate(s => { s.workspaces.push(workspace({ id: "w1", title: "Refunds", enable_tracking: true, enable_auto_sends: false } as never)); });
   const display = { revision: 1, values: { home_sort: "priority", enable_trust_bypass: false } as Record<string, unknown> };
   const w = { chat: [] as Line[], turn: { id: "t2", at: null } as TurnNow, unread: false, between: null as null | (() => Promise<unknown>), calls: [] as string[] };
-  const view = async () => ({ roles: Object.values(await agents.all()).map(r => ({ ...r, summary: roleSummary(r) })), agentMessagesPerHour: await agents.agentMessagesPerHour() });
+  const view = async () => ({ roles: Object.values(await agents.all()).map(r => ({ ...r, summary: roleSummary(r) })), agentMessagesPerHour: await agents.agentMessagesPerHour(), saved: (await agents.load()).file.roles });
   const rpc = { validate: async (_m: string, input: unknown) => input, call: async (method: string, input: any) => {
     if (method === "follow.agent-settings") return view();
     if (method === "follow.pr-workflow") return {};
+    if (method === "follow.dispatch-actions") return { actions: [ACTION] };
     w.calls.push(method); await w.between?.(); w.between = null;
     if (method === "follow.set-agent-setting") { if (input.role) await agents.save(input.role, input.entry as SavedRole | null, true); if (input.agent_messages_per_hour !== undefined) await agents.setAgentMessagesPerHour(input.agent_messages_per_hour); return view(); }
     if (method === "follow.set-pr-workflow") return flows.mutate(c => saveWorkflow(c, input, logins, true));
@@ -175,4 +177,21 @@ test("a time of day someone set is in the reply, the moment a store keeps beside
   const change = async (was: object, is: object) => (await capturedWrites(async () => noteWrite(was, is))).changed.map(c => [c.at, c.before]);
   assert.deepEqual(await change({ queue: { sweepAt: "07:00", chatHours: 24 } }, { queue: { sweepAt: "09:00", chatHours: 48 } }), [["queue.sweepAt", "07:00"], ["queue.chatHours", 24]]);
   assert.deepEqual(await change({ link: "a", linkAt: "2026-01-02T03:04:05.000Z", enabledAt: null }, { link: "b", linkAt: "2026-01-03T03:04:05.000Z", enabledAt: 1_700_000_000 }), [["link", "a"]]);
+});
+
+test("the card of a change whose dry run lists its values says what starts from what is set now, and only that", async t => {
+  const a = await assistant(t), said = async (tool: AgentTool, args: Record<string, unknown>) => { const { card } = await a.set(tool, args), o = (await a.f.question(card!)).options[0]!; return `${o.label} ${o.consequence ?? ""}`; };
+  // Nobody asked in this turn, so each goes on a card, also one that starts nothing.
+  await a.agents.save("about", { model: "m-1", dailyCap: 40 }); await a.agents.save("overseer", { provider: "claude", model: "m-1", mode: "plan" });
+  const less = await said("set_agent_setting", { role: "about", entry: { dailyCap: 10 } });
+  assert.match(less, /daily cap: 10 \(now 40\)/); assert.doesNotMatch(less, /runs more by itself/, "fewer a day");
+  assert.match(await said("set_agent_setting", { role: "about", entry: { dailyCap: 60 } }), /daily cap: 60 \(now 40\).*runs more by itself/s);
+  assert.doesNotMatch(await said("set_agent_setting", { role: "overseer", entry: { model: "m-2" } }), /without asking/, "the mode stays");
+  assert.match(await said("set_agent_setting", { role: "overseer", entry: { mode: "full" } }), /without asking then changes/);
+  const upsert = (agent: object | null) => ({ change: { op: "upsert", action: { ...ACTION, agent } } });
+  const model = await said("set_dispatch_actions", upsert({ model: "m-2", mode: "plan" }));
+  assert.match(model, /model: m-2 \(now m-1\)/); assert.doesNotMatch(model, /without asking/, "the action's mode stays");
+  assert.match(await said("set_dispatch_actions", upsert({ mode: "full" })), /mode: full \(now plan\).*without asking then changes/s);
+  assert.match(await said("set_dispatch_actions", upsert(null)), /without asking then changes/, "New's own agent, with its mode");
+  assert.deepEqual(a.w.calls, [], "nothing was saved");
 });

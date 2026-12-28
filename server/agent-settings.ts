@@ -9,7 +9,7 @@ import {
 import { landedSettings, mergeLandedSettings, type LandedSettings, type LandedSettingsFile } from "../shared/landed-closes";
 import { runnableRole } from "../shared/job-rows";
 import { noteWrite } from "./write-notes";
-import { roleAfter } from "./saved-parts";
+import { providerCleared, roleAfter } from "./saved-parts";
 
 /**
  * The role settings file (`agents.json`), its own small file next to state.json. Read once and cached; changes are
@@ -64,7 +64,7 @@ export class AgentSettingsStore {
       const copy: AgentSettingsFile = structuredClone(file);
       if (entry === null) delete copy.roles[role];
       else {
-        const parsed = parseAgentSettings({ roles: { [role]: parts ? roleAfter(file, role, entry, await this.alone(file, role)) : entry } });
+        const parsed = parseAgentSettings({ roles: { [role]: parts ? roleAfter(file, role, entry, await this.alone(providerCleared(file, role, entry), role)) : entry } });
         if (parsed.invalid.length) throw new Error(`That ${role} setting isn't valid.`);
         copy.roles[role] = clean(role, parsed.file.roles[role] ?? {});
         if (!Object.keys(copy.roles[role]!).length) delete copy.roles[role];

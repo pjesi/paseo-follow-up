@@ -1,4 +1,3 @@
-import type { RoleConfig, SavedRole } from "../shared/agent-settings";
 import { andList, type DispatchAction } from "../shared/dispatch";
 import { FEATURES, featureById } from "../shared/features.mjs";
 import { changedValues, jsonSize, PLAN_CHANGES_MAX, VALUE_MAX } from "../shared/plan-change";
@@ -94,8 +93,6 @@ const CADENCE = ["off", "4h", "2h", "1h"];
 
 // ---------- agents ----------
 
-/** Every field of a role that will be other than it is. */
-const moved = (row: RoleConfig, entry: SavedRole) => { const { was, is } = roleChange(row, entry); return Object.fromEntries(Object.entries(is).filter(([k, v]) => !same(v, was[k]))); };
 const MORE_RUNS = "That agent then runs more by itself.";
 const roleRules: Record<string, Rule> = {
   provider: null, model: null, thinking: null, renameWords: null, renameChars: null,
@@ -148,9 +145,10 @@ export const SETTINGS: Partial<Record<AgentTool, Setting>> = {
   }),
   set_agent_setting: plain((change, before) => {
     const { role, entry, ...rest } = change, now = ((before?.roles ?? []) as Args[]).find(r => r.role === role), landed = before?.landedCloses;
-    // The role as it will run, so what goes along with the change (another provider's mode) is judged and said too.
-    return { to: { ...rest, ...(entry === undefined ? {} : { entry: entry && now ? moved(now as RoleConfig, entry) : entry }) }, name: path => path[0] === "entry" ? path[1] === "same" ? `the ${role} agent on another agent's settings` : `${role}${under(path.slice(1))}` : null, from: before ? {
-      entry: now, agent_messages_per_hour: before.agentMessagesPerHour, landed_closes: landed && { dry_run: landed.dryRun, settle_hours: landed.settleHours, release_sources: landed.releaseSources },
+    // The role as it will run and as it is saved, so what goes along with the change (another provider's mode) is judged and said too.
+    const moved = entry !== undefined && now && before?.saved ? roleChange(role, entry, before) : null, none = moved && !Object.keys(moved.is).length;
+    return { to: { ...rest, ...(entry === undefined || none ? {} : { entry: entry && moved ? moved.is : entry }) }, name: path => path[0] === "entry" ? path[1] === "same" ? `the ${role} agent on another agent's settings` : `${role}${under(path.slice(1))}` : null, from: before ? {
+      entry: moved ? { ...now, ...moved.was } : now, agent_messages_per_hour: before.agentMessagesPerHour, landed_closes: landed && { dry_run: landed.dryRun, settle_hours: landed.settleHours, release_sources: landed.releaseSources },
       turn_dispositions: before.turnDispositions && { dry_run: before.turnDispositions.dryRun }, task_updates: before.taskUpdates && { dry_run: before.taskUpdates.dryRun }, outdated_asks: before.outdatedAsks && { dry_run: before.outdatedAsks.dryRun } } : {} };
   }, {
     role: null, entry: (to, was, view) => to === null ? "That agent then runs with the defaults, which may allow more." : (each(roleRules) as (...a: unknown[]) => string | null)(to, was, view),

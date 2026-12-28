@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { CHECK_COUNTS, CHECK_SOURCE, checkName, checkVerdict, latestChecks, pastPage } from "../shared/latest-checks";
 import { readFile } from "node:fs/promises";
 import type { RerunTarget } from "./pr-actions";
+import { lineNow } from "./line-moves";
+import { changedFiles, MOVED_FILES, sameFile, sameSpot, type Diff, type PageFile } from "./same-changes";
 import { withGithub } from "./github-usage";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -33,7 +35,7 @@ import type { InboxAction } from "./pr-actions";
 import { PR_ISSUES_MAX, linearHome, prIssueLinks, type LinkedFile, type PrIssueLink } from "../shared/linked";
 import { changeRequestAnswer } from "../shared/pr-ownership";
 import { APPROVAL_RULES, approvalRule, approvalsGiven, type ApprovalRule } from "./pr-approvals";
-import { pendingOf } from "./pr-review";
+import { baseOf, pendingOf, REBASED } from "./pr-review";
 import { ALL_PATCH_LINES } from "../shared/diff-rows";
 import { changedRanges, highlightPatch } from "../shared/highlight";
 import { openedRanges, patchFits, unfoldPatch, type LineRange } from "./unfold";
@@ -152,10 +154,11 @@ export const detailsQuery = `query($ids: [ID!]!) {
  */
 export const detailQuery = (number: number) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${Math.trunc(number)}) { id body bodyHTML headRefOid headRefName viewerDidAuthor
   linkbacks: comments(first: 5) { nodes { author { __typename login } body } }
-  reviews(states: [PENDING], first: 5) { nodes { id body viewerDidAuthor comments { totalCount } } }
+  reviews(states: [PENDING], first: 5) { nodes { id body viewerDidAuthor comments(last: 100) { totalCount nodes { id body } } } }
   submitted: reviews(states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED], last: ${REVIEWS_PAGE}) { nodes { id body bodyHTML state url submittedAt author { login ... on User { name } } } }
   reviewThreads(first: ${THREADS_PAGE}) { ${THREAD_FIELDS} }
   files(first: ${FILES_PAGE}) { ${FILE_FIELDS} }
+  ${REBASED}
   ${FACT_FIELDS}
   ${ROW_FIELDS} } } }`;
 /**
@@ -450,6 +453,8 @@ export type PrInboxDeps = {
     image?(host: string, api: string, max: number): Promise<Uint8Array> };
 };
 
+/** GitHub has the file and doesn't send it. */
+class NoText extends Error {}
 export class PrInbox {
   private cache: Cache | null = null;
   private inflight: Promise<Cache> | null = null;
@@ -499,13 +504,16 @@ export class PrInbox {
   private bodies = new Map<string, string>();
   /** The pane's images: what each paired address stands for, and the bytes read (invariant 443). */
   private images = new PrImages();
-  private details = new Map<string, { head: string; updatedAt: number; at: number; value: PrDetail; branch: string; closing: PrIssueLink[]; pending: PendingReview | null; /** GitHub's id for it, and when its Viewed marks were last read. */ id: string; viewedAt: number }>();
+  private details = new Map<string, { head: string; updatedAt: number; at: number; value: PrDetail; branch: string; base: string; closing: PrIssueLink[]; pending: PendingReview | null; /** GitHub's id for it, and when its Viewed marks were last read. */ id: string; viewedAt: number }>();
   /** Counts the Viewed marks sent, so a read that began before one never undoes it. */
   private marked = 0;
   /** Patches read when a file opens, by REST page, kept for the head they were read at (invariant 331). */
-  private patches = new Map<string, { head: string; pages: Map<number, Promise<Map<string, { patch: string | null; head: string | undefined }>>> }>();
+  private patches = new Map<string, { /** The commit and the base it is a diff of. */ of: string; pages: Map<number, Promise<Map<string, PageFile>>> }>();
+  /** The diffs read, by PR and commit, also of a commit it no longer is on (`changedSince`). */
+  private diffs = new Map<string, Diff>();
   /** Files read whole for their unchanged lines, by repository, commit and path. */
   private texts = new Map<string, Promise<string[]>>();
+  private lefts = new Map<string, Promise<string>>();
   private seenStore: WriteBehind<Record<string, number>> | null = null;
   private seenValue: Record<string, number> | null = null;
   private sectionsValue: PrSections | null = null;
@@ -1351,7 +1359,7 @@ export class PrInbox {
     // waiting line draw from the first frame instead of arriving with the list and moving the pane (invariant 807).
     if (row) await this.owner(row);
     const value: PrDetail = { key, body: String(pr.body ?? ""), images, ...threads, reviews, ...filesOf(pr.files), ...facts, linked: await this.linkedOf(key, branch, closing),
-      ...(typeof pr.viewerDidAuthor === "boolean" ? { mine: pr.viewerDidAuthor } : {}),
+      ...(typeof pr.viewerDidAuthor === "boolean" ? { mine: pr.viewerDidAuthor } : {}), ...(baseOf(pr) ? { base: baseOf(pr) } : {}),
       ...(typeof pr.title === "string" ? { title: pr.title } : {}), ...(state ? { state } : {}), ...(row ? { pr: row, logins } : {}) };
     // Someone assigned or taken off while GitHub was answering: its answer may be from before, so the write goes on top.
     for (const w of this.writes.values()) if (w.at >= began && w.action.endsWith("_assignees") && samePrKey(w.key, key)) value.assignees = assigneesAfter(value.assignees, w, row?.author);
@@ -1359,7 +1367,7 @@ export class PrInbox {
     // the list's read of the same PR, landing after, reuses this one instead of asking GitHub again (invariant 807).
     // The reply's own update time when it draws no row, so which of the two reads lands first never moves the kept read
     // (invariant 443: a list landing after the pane's first read re-read a signed read inside its 300 s, 12-19).
-    this.details.set(key, { head: String(pr.headRefOid ?? ""), updatedAt: known?.updatedAt ?? row?.updatedAt ?? ms(pr.updatedAt), at: this.now(), value, branch, closing, pending: pendingOf(pr), id: String(pr.id ?? ""), viewedAt: marked === this.marked ? this.now() : 0 });
+    this.details.set(key, { head: String(pr.headRefOid ?? ""), updatedAt: known?.updatedAt ?? row?.updatedAt ?? ms(pr.updatedAt), at: this.now(), value, branch, base: pr.baseRefName && pr.baseRefName === pr.repository?.defaultBranchRef?.name && pr.rebased?.filteredCount === 0 ? String(pr.baseRefName) : "", closing, pending: pendingOf(pr), id: String(pr.id ?? ""), viewedAt: marked === this.marked ? this.now() : 0 });
     if (this.details.size > 50) this.details.delete(this.details.keys().next().value!);
     return this.queuedDetail(value);
   }
@@ -1394,9 +1402,9 @@ export class PrInbox {
    */
   /** The last list's PRs (no read): Settings' merge queue line for a repository no tracked PR shows (invariant 829). */
   lastPrs(): readonly InboxPr[] { return this.cache?.prs ?? []; }
-  kept(key: string): { body: string; pending: PendingReview | null } | null {
+  kept(key: string): { body: string; pending: PendingReview | null; base?: string | undefined } | null {
     const k = this.details.get(key);
-    return k ? { body: k.value.body, pending: k.pending } : null;
+    return k ? { body: k.value.body, pending: k.pending, base: k.value.base } : null;
   }
   /** After a review is sent: the pane reads again (the review is in the conversation) and so does the list. */
   reviewSent(key: string, event?: ReviewEvent) {
@@ -1479,22 +1487,12 @@ export class PrInbox {
    * every other file on that page opens without a read. Only a file the PR's read listed; nothing is read otherwise.
    */
   async patch(key: string, path: string, max = PATCH_LINES): Promise<PrPatch> {
-    const { ref, d, index, noun, head } = await this.listed(key, path);
-    let kept = this.patches.get(key);
-    if (!kept || kept.head !== head) { kept = { head, pages: new Map() }; this.patches.set(key, kept); if (this.patches.size > 20) this.patches.delete(this.patches.keys().next().value!); }
+    const { ref, d, index, noun } = await this.listed(key, path);
     const last = Math.max(1, Math.ceil(Math.max(d.filesTotal, d.files.length) / FILES_PAGE));
     const first = Math.floor(index / FILES_PAGE) + 1;
     // The page the list order puts it on first; GitHub's REST order is the same, so the others are a fallback.
     for (const page of [first, ...Array.from({ length: Math.min(last, 30) }, (_, i) => i + 1).filter(p => p !== first)]) {
-      // The read itself is kept, so two asks at once (the All view scrolling fast) share one; a failed one is asked again.
-      let reading = kept.pages.get(page);
-      if (!reading) {
-        reading = (async () => { const rows = await withGithub({ path: "pr-details" }, () => this.d.repoApi.rest!(ref.repo, `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PAGE}&page=${page}`));
-          return new Map((Array.isArray(rows) ? rows : []).filter((r: Node) => r && typeof r.filename === "string").map((r: Node) => [String(r.filename), { patch: typeof r.patch === "string" ? r.patch as string : null, head: /[?&]ref=([0-9a-f]+)$/i.exec(String(r.contents_url))?.[1] }] as const)); })();
-        const pages = kept.pages, mine = reading;
-        pages.set(page, mine); mine.catch(() => { if (pages.get(page) === mine) pages.delete(page); });
-      }
-      const got = await reading;
+      const got = await this.patchPage(key, page);
       if (got.has(path)) {
         const { patch, head: at } = got.get(path)!, of = at ? { head: at } : {};
         if (patch === null) return { key, path, patch, why: `${noun.site} shows no patch for this file (binary, or too large to show). Open it on ${noun.site}.` };
@@ -1502,6 +1500,61 @@ export class PrInbox {
       }
     }
     throw new Error(`${noun.site} didn't return ${path} for ${refOf(ref.repo, ref.number)}. Read the ${noun.short} again.`);
+  }
+  /** One page of GitHub's list of the PR's files, with their patches, for the PR as it was read last. */
+  private patchPage(key: string, page: number): Promise<Map<string, PageFile>> {
+    const ref = this.githubRef(key), { head, value: d } = this.details.get(key)!, of = `${head} ${d.base}`;
+    let kept = this.patches.get(key);
+    if (!kept || kept.of !== of) { kept = { of, pages: new Map() }; this.patches.set(key, kept); if (this.patches.size > 20) this.patches.delete(this.patches.keys().next().value!); }
+    // The read itself is kept, so two asks at once (the All view scrolling fast) share one; a failed one is asked again.
+    const pages = kept.pages, reading = pages.get(page); if (reading) return reading;
+    const mine = (async () => { const rows = await withGithub({ path: "pr-details" }, () => this.d.repoApi.rest!(ref.repo, `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PAGE}&page=${page}`));
+      const all: Node[] = (Array.isArray(rows) ? rows : []).filter((r: Node) => r && typeof r.filename === "string"), refAt = (r: Node | undefined) => /[?&]ref=([0-9a-f]+)$/i.exec(String(r?.contents_url))?.[1];
+      // A deleted file names a commit of the base, where it still was: the page is of the commit the others name, and with no other nobody can say.
+      const by = refAt(all.find(r => r.status !== "removed"));
+      const got = new Map(all.map(r => [String(r.filename), { patch: typeof r.patch === "string" ? r.patch as string : null, head: r.status === "removed" ? by : refAt(r),
+        status: String(r.status), from: String(r.previous_filename ?? ""), plus: Number(r.additions) || 0, minus: Number(r.deletions) || 0, blob: typeof r.sha === "string" ? r.sha : null }] as const));
+      this.noteDiff(key, head, d.filesTotal, got); return got; })();
+    pages.set(page, mine); const drop = () => { if (pages.get(page) === mine) pages.delete(page); };
+    // GitHub's files page can be a push behind (or ahead): it isn't kept as this head's.
+    mine.then(m => { if ([...m.values()].some(x => x.head && x.head !== head)) setTimeout(drop, 3e3).unref?.(); }, drop);
+    return mine;
+  }
+  /** Remembers a page of the diff on the commit it was made for. Not one of another commit than the PR was read on, nor one that names none: it isn't known whose it is. */
+  private noteDiff(key: string, head: string, total: number, page: Map<string, PageFile>): void {
+    if (total > DIFF_FILES || [...page.values()].some(f => f.head !== head)) return;
+    const id = `${key}@${head}`, was = this.diffs.get(id), files = new Map(was?.files), diff: Diff = { total, files, ...(was && (was.torn || was.total !== total) ? { torn: true } : {}) };
+    // The same commit against another base is another diff: which of them was on screen isn't known.
+    for (const [path, f] of page) { const had = files.get(path); if (had && !sameFile(had, f)) diff.torn = true; files.set(path, f); }
+    const sizeOf = (d: Diff) => { let n = 0; for (const f of d.files.values()) n += f.patch?.length ?? 0; return n; };
+    if (sizeOf(diff) > DIFF_CHARS) { diff.torn = true; files.clear(); }
+    this.diffs.delete(id); this.diffs.set(id, diff);
+    // One dropped can't be compared with any more, which counts as changed.
+    let all = 0; for (const d of this.diffs.values()) all += sizeOf(d);
+    for (const [k, d] of this.diffs) { if (this.diffs.size <= DIFFS_KEPT && all <= DIFFS_CHARS) break; this.diffs.delete(k); all -= sizeOf(d); }
+  }
+  /**
+   * How many of the PR's files are another change on commit `now` than on `was`, which the developer looked at
+   * (`the-same-changes-need-no-second-look`): 0 only when every one was read on both and is the same. Null: nobody can
+   * tell, and it counts as changed. Compared as GitHub shows each commit's diff, since a commit whose parent in a stack
+   * was rewritten can't be compared with the base any more. A diff of `was` this worker never read whole asks GitHub nothing.
+   */
+  async changedSince(a: { key: string; was: string; now: string }): Promise<number | null> {
+    const ref = this.githubRef(a.key), had = this.diffs.get(`${a.key}@${a.was}`);
+    if (!had || had.torn || had.files.size !== had.total || !this.d.repoApi.rest) return null;
+    if (this.details.get(a.key)?.head !== a.now) await this.detail(a.key, { head: a.now });
+    const d = this.details.get(a.key); if (d?.head !== a.now || !d.value.filesTotal || d.value.filesTotal > DIFF_FILES) return null;
+    await Promise.all(Array.from({ length: Math.ceil(d.value.filesTotal / FILES_PAGE) }, (_, i) => this.patchPage(a.key, i + 1)));
+    const now = this.diffs.get(`${a.key}@${a.now}`), all = changedFiles(had, now); if (!all) return null;
+    if (all.changed || !all.moved.length) return all.changed;
+    if (all.moved.length > MOVED_FILES) return null;
+    try {
+      for (const path of all.moved) {
+        const [was, is] = await Promise.all([this.text(ref.repo, a.was, path), this.text(ref.repo, a.now, path)]);
+        if (!sameSpot(had.files.get(path)!, now!.files.get(path)!, was, is)) return null;
+      }
+      return 0;
+    } catch (e) { if (e instanceof NoText || (e as { status?: unknown }).status === 404) return null; throw e; }
   }
   /**
    * One changed file's patch with the unchanged lines the developer opened (`unfolding-reads-one-file-once`): the file
@@ -1511,24 +1564,12 @@ export class PrInbox {
    */
   async lines(key: string, path: string, open: readonly LineRange[], again = false): Promise<PrPatch> {
     const { ref, noun, head } = await this.listed(key, path);
-    const id = `${ref.repo}@${head}:${path}`;
-    let reading = this.texts.get(id);
-    if (!reading) {
-      const mine = reading = withGithub({ path: "pr-details" }, () => this.d.repoApi.rest!(ref.repo, `repos/${ref.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${head}`)).then(v => {
-        const r = v as Node;
-        if (r?.encoding !== "base64" || typeof r.content !== "string") throw new Error(`${noun.site} doesn't send this file (too large, or not text). Open it on ${noun.site}.`);
-        const lines = Buffer.from(r.content, "base64").toString("utf8").split("\n");
-        if (lines.at(-1) === "") lines.pop();
-        return lines;
-      });
-      this.texts.set(id, mine); if (this.texts.size > TEXTS_KEPT) this.texts.delete(this.texts.keys().next().value!);
-      mine.catch(() => { if (this.texts.get(id) === mine) this.texts.delete(id); });
-    }
+    const reading = this.text(ref.repo, head, path);
     const [text, p] = await Promise.all([reading, this.patch(key, path, ALL_PATCH_LINES)]);
     if (this.details.get(key)?.head !== head) return this.lines(key, path, open, again); // pushed to meanwhile: both at the new head
     if (p.patch === null) return p;
     if (p.head !== head && !patchFits(p.patch, text)) {
-      this.patches.delete(key); this.texts.delete(id);
+      this.patches.delete(key); this.texts.delete(`${ref.repo}@${head}:${path}`);
       if (again) throw new Error(`These lines can't be opened right now: ${noun.site} is still catching up with a push to this ${noun.short}. Try again in a moment.`);
       await this.detail(key, { again: true });
       return this.lines(key, path, open, true);
@@ -1536,6 +1577,53 @@ export class PrInbox {
     const opened = openedRanges(open, text.length, ALL_PATCH_LINES);
     const patch = unfoldPatch(p.patch, text, opened);
     return { ...p, patch, ...patchMarks(path, patch, Infinity), open: opened, total: text.length, head };
+  }
+  /** A file's lines on one commit, read once and kept. */
+  private text(repo: string, head: string, path: string): Promise<string[]> {
+    const id = `${repo}@${head}:${path}`;
+    let reading = this.texts.get(id);
+    if (!reading) {
+      const mine = reading = withGithub({ path: "pr-details" }, () => this.d.repoApi.rest!(repo, `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${head}`)).then(v => {
+        const r = v as Node;
+        if (r?.encoding !== "base64" || typeof r.content !== "string") throw new NoText(`GitHub doesn't send this file (too large, or not text). Open it on GitHub.`);
+        const lines = Buffer.from(r.content, "base64").toString("utf8").split("\n");
+        if (lines.at(-1) === "") lines.pop();
+        return lines;
+      });
+      this.texts.set(id, mine); if (this.texts.size > TEXTS_KEPT) this.texts.delete(this.texts.keys().next().value!);
+      mine.catch(() => { if (this.texts.get(id) === mine) this.texts.delete(id); });
+    }
+    return reading;
+  }
+  /** Where a commit left the base branch: what its diff starts from. One read, however many comments ask at once. */
+  private leftAt(repo: string, base: string, head: string): Promise<string> {
+    const id = `${repo}:${base}...${head}`, asked = this.lefts.get(id); if (asked) return asked;
+    const mine = withGithub({ path: "pr-details" }, () => this.d.repoApi.rest!(repo, `repos/${repo}/compare/${encodeURIComponent(base)}...${head}?per_page=1`)).then(v => {
+      const sha = (v as Node)?.merge_base_commit?.sha; if (typeof sha !== "string") throw new NoText("GitHub doesn't say where that commit left the base branch."); return sha;
+    }).finally(() => { this.lefts.delete(id); });
+    this.lefts.set(id, mine); return mine;
+  }
+  /**
+   * Where a comment's lines are after a push (`a-place-that-repeats-is-no-proof`): the file whole on both commits, a read
+   * each at most (the page checks that the code is there). A deleted line is counted in the file the diff starts from, which
+   * a push may move as well: that one is looked at, on where both commits left the base branch. Only on the default branch, and when the PR never had another base: a parent that was amended, or merged, meets the old commit at a file the comment was never counted in. Null: gone, or nobody can tell, a file GitHub doesn't send too. Throws while GitHub can't be asked.
+   */
+  async lineNow(a: { key: string; path: string; side: "old" | "new"; was: string; now: string; from: number; line: number }): Promise<number | null> {
+    const { ref } = await this.listed(a.key, a.path);
+    try {
+      let at = [a.was, a.now] as const;
+      if (a.side === "old") {
+        // Counted on another base (`onBase`): not a commit's file.
+        if (a.was.endsWith("-")) return null;
+        // The base as it is with that commit: one read before it may have been another.
+        if (this.details.get(a.key)!.head !== a.now) await this.detail(a.key, { head: a.now });
+        const { base, head } = this.details.get(a.key)!; if (!base || head !== a.now) return null;
+        at = await Promise.all([this.leftAt(ref.repo, base, a.was), this.leftAt(ref.repo, base, a.now)]);
+      }
+      if (at[0] === at[1]) return a.from;
+      const [was, now] = await Promise.all([this.text(ref.repo, at[0], a.path), this.text(ref.repo, at[1], a.path)]);
+      return lineNow(was, now, a.from, a.line - a.from + 1);
+    } catch (e) { if (e instanceof NoText || (e as { status?: unknown }).status === 404) return null; throw e; }
   }
   /** Several files' patches for the All view (`also`), whole up to ALL_PATCH_LINES: the same kept pages, no read of their own. One that can't be read says so and the rest come. */
   async severalPatches(key: string, paths: readonly string[]): Promise<PrPatch & { also: PrPatch[] }> {
@@ -1669,7 +1757,8 @@ const FILE_FIELDS = "totalCount pageInfo { hasNextPage endCursor } nodes { path 
 const viewedQuery = (number: number, after?: string) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${Math.trunc(number)}) { files(first: ${FILES_PAGE}${after ? `, after: ${JSON.stringify(after)}` : ""}) { pageInfo { endCursor hasNextPage } nodes { path viewerViewedState } } } } }`;
 const viewedMutation = (field: string) => `mutation($pr: ID!, $path: String!) { ${field}(input: { pullRequestId: $pr, path: $path }) { pullRequest { id } } }`;
 const VIEWED: Record<string, PrFile["viewed"]> = { VIEWED: true, UNVIEWED: false, DISMISSED: "changed" };
-const THREAD_FIELDS = `totalCount pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line viewerCanReply viewerCanResolve viewerCanUnresolve
+const THREAD_FIELDS = `totalCount pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line startLine diffSide originalLine originalStartLine viewerCanReply viewerCanResolve viewerCanUnresolve
+      first: comments(first: 1) { nodes { diffHunk } }
       comments(first: ${THREAD_COMMENTS}) { totalCount nodes { id body bodyHTML createdAt url author { login ... on User { name } } } } }`;
 const issueQuery = (number: number) => `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issue(number: ${Math.trunc(number)}) { title body url } } }`;
 const filesQuery = (number: number) => `query($owner: String!, $name: String!, $filesAfter: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${Math.trunc(number)}) {
@@ -1695,11 +1784,24 @@ export function reviewsOf(conn: Node | undefined): SubmittedReview[] {
   })).sort((a: SubmittedReview, b: SubmittedReview) => a.at - b.at);
 }
 /** One page of review threads as the pane's. */
+/** Which side and lines of the diff a thread is on, and when they are gone, the code it was about (its hunk's end). */
+function placeOf(n: Node): Pick<ReviewThread, "side" | "from" | "was"> {
+  const old = n.diffSide === "LEFT", num = (v: unknown) => typeof v === "number" ? v : null;
+  const line = num(n.line), start = num(n.startLine), last = num(n.originalLine);
+  const place: Pick<ReviewThread, "side" | "from" | "was"> = { ...(n.diffSide ? { side: old ? "old" as const : "new" as const } : {}), ...(line !== null && start !== null && start < line ? { from: start } : {}) };
+  const hunk = String(n.first?.nodes?.[0]?.diffHunk ?? "");
+  if (line !== null || last === null || !hunk) return place;
+  const from = Math.max(num(n.originalStartLine) ?? last, last - WAS_LINES + 1);
+  const lines = hunk.split("\n").slice(1).filter(l => l[0] !== (old ? "+" : "-") && l[0] !== "\\").slice(from - last - 1).map(l => l.slice(1));
+  return lines.length ? { ...place, was: { from: last - lines.length + 1, lines } } : place;
+}
+/** Lines kept of the code a thread was about. */
+const WAS_LINES = 12;
 export function threadsOf(conn: Node | undefined): Pick<PrDetail, "threads" | "threadsTotal" | "threadsCursor"> {
   const threads: ReviewThread[] = (conn?.nodes ?? []).filter((n: Node) => n && typeof n.id === "string").map((n: Node) => {
     const comments = (n.comments?.nodes ?? []).map(commentOf);
     return {
-      id: n.id, path: String(n.path ?? ""), line: typeof n.line === "number" ? n.line : null, resolved: !!n.isResolved, outdated: !!n.isOutdated,
+      id: n.id, path: String(n.path ?? ""), line: typeof n.line === "number" ? n.line : null, ...placeOf(n), resolved: !!n.isResolved, outdated: !!n.isOutdated,
       canReply: !!n.viewerCanReply, canResolve: !!n.viewerCanResolve, canUnresolve: !!n.viewerCanUnresolve,
       comments, more: Math.max(0, (Number(n.comments?.totalCount) || comments.length) - comments.length),
     };
@@ -1752,6 +1854,8 @@ async function readJson<T>(path: string, schema: z.ZodType<T>, fallback: T): Pro
 
 /** Whole files kept for their unchanged lines. */
 const TEXTS_KEPT = 12;
+/** Diffs remembered for `changedSince`, the characters of all of them together, and the size of one that still is: files (three pages) and characters. */
+const DIFFS_KEPT = 60, DIFFS_CHARS = 8_000_000, DIFF_FILES = 3 * FILES_PAGE, DIFF_CHARS = 1_000_000;
 
 /**
  * A patch's colours and changed words, worked out here so the client ships no grammar (invariant 434): one entry per
