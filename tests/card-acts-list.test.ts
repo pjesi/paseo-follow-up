@@ -197,13 +197,21 @@ test("the save itself refuses when a workflow isn't what the card showed any mor
   // Edited between the check and the save.
   const edited = flows({ reviewComments: "reply" }), was = structuredClone(edited);
   assert.throws(() => saveWorkflow(edited, { ...pick, ...shown } as never, logins), /changed since the card showed it/); assert.deepEqual(edited, was);
+  // The save would do the same, but it isn't what the card said it is now: somebody chose something else since.
+  const one = { repo: "acme/app", mergeQueue: { kind: "label" as const, label: "land-it" } }, before = flows({}, { "acme/app": { mergeQueue: { kind: "label", label: "ship-it" } } }), since = flows({}, { "acme/app": { mergeQueue: { kind: "label", label: "hold-it" } } });
+  assert.throws(() => saveWorkflow(since, { ...one, ...card.carries!(one, works(before)) } as never, logins), /changed since the card showed it/); assert.equal((since.repos["acme/app"]!.mergeQueue as { label: string }).label, "hold-it");
   // Something else on the same option changed another repository: this one still does what it said.
   const other = flows({}, { "acme/web": { workflow: "solo" } }); saveWorkflow(other, { ...pick, ...shown } as never, logins); assert.equal(other.repos["acme/app"]!.workflow, "solo");
   // Settings and agents say nothing of a card.
   const plain = flows({ reviewComments: "reply" }); saveWorkflow(plain, pick as never, logins); assert.equal(plain.repos["acme/app"]!.workflow, "solo");
+  // A workflow that is there already isn't on the card, so the press doesn't make a second one.
+  const again = { repo: "acme/app", workflow: "Solo", define: { name: "Solo", from: "Solo", review: "none" as const } }, said2 = card.carries!(again, works(flows())), once = flows();
+  saveWorkflow(once, { ...again, ...said2 } as never, logins); assert.deepEqual([once.workflows.map(w => w.name), once.repos["acme/app"]!.workflow], [["Team", "Solo"], "solo"]);
+  const gone = { repo: "acme/app", workflow: "Solo", delete: { workflow: "Old" } }, all = flows();
+  saveWorkflow(all, { ...gone, ...card.carries!(gone, works(flows())) } as never, logins); assert.equal(all.repos["acme/app"]!.workflow, "solo");
   // A part of the merge queue or of the deploy check: the card, its check and the save all mean it with the rest as saved.
   const queue = { kind: "label", label: "ship-it", check: "queue / gate", needsYou: "stuck" }, { buildShaEnv, ...base } = { gcpProject: "acme-prod", serviceLabel: "app=shop", servicePrefix: "acme-shop-", roles: ["web"], registry: "us-docker.pkg.dev", imagePath: "acme-prod/images", images: ["web"], buildShaEnv: "BUILT_FROM" };
-  const saved = () => flows({}, { "acme/app": { mergeQueue: queue, deploy: { ...base, buildShaEnv } } });
+  const saved = () => flows({}, { "acme/app": { mergeQueue: { ...queue }, deploy: { ...base, buildShaEnv } } });
   for (const [part, is] of [[{ mergeQueue: { kind: "label", label: "land-it" } }, { mergeQueue: { ...queue, label: "land-it" }, deploy: { ...base, buildShaEnv } }], [{ deploy: { ...base, roles: ["web", "jobs"] } }, { mergeQueue: queue, deploy: { ...base, roles: ["web", "jobs"], buildShaEnv } }]] as const) {
     const change = { repo: "acme/app", ...part }, went = saved(), seen = card.carries!(change, works(saved()));
     const words = card.say({ change }, change, works(saved())) as { label: string; detail?: string };
@@ -213,6 +221,8 @@ test("the save itself refuses when a workflow isn't what the card showed any mor
     const later = saved(); (later.repos["acme/app"] as any).mergeQueue.needsYou = "held"; (later.repos["acme/app"] as any).deploy.buildShaEnv = "MADE_FROM";
     assert.throws(() => saveWorkflow(later, { ...change, ...seen } as never, logins, true), /changed since the card showed it/);
   }
+  // A new label that is one of the saved ones: the card says why, and has nothing to press.
+  assert.match(String(card.say({ change: { repo: "acme/app", mergeQueue: { kind: "label", label: "stuck" } } }, {}, works(saved()))), /One label can't mean two things/);
   // It goes with the call, and what it checks is no field of the change.
   assert.doesNotMatch(JSON.stringify(card.say({ change: { ...pick, ...shown } }, pick, works(flows()))), /can't be changed from a card/);
   assert.equal(setPrWorkflowRpc.input.safeParse({ ...pick, ...shown }).success, true);
