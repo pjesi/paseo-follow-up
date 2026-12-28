@@ -3,7 +3,7 @@ import { clipText } from "../shared/clip-text";
 import { andList } from "../shared/dispatch";
 import { ASSISTANT_KEY, type State, type Workspace } from "../shared/model";
 import { isOpen, closeAsk, nextQuestionId, QUESTION_ASK_TITLE_MAX, questionTitle, type Question } from "../shared/questions";
-import { actOption, actsOf, clash, isActing, ON_A_CARD, OFF_CARD, shownBy, type ActItem, type CardAct, type CardTool, type CardWorld, type FrozenAct, type Said } from "./card-acts";
+import { actOption, actSign, actsOf, clash, isActing, ON_A_CARD, OFF_CARD, shownBy, type ActItem, type CardAct, type CardTool, type CardWorld, type FrozenAct, type Said } from "./card-acts";
 
 import { withPlans, type FrozenPlan } from "./held-plans";
 
@@ -66,6 +66,26 @@ export class CardActs {
     const { items, ...rest } = said.said;
     // What can't be done now, or is that way already, isn't what the card says, so it isn't in what a press runs either.
     return { id: randomUUID(), plan, tool, args: on.only ? on.only(held, items.map(i => i.key)) : held, ...rest, detail: rest.detail ?? "", items };
+  }
+  /**
+   * A call the Assistant made that is the developer's to press (server/setting-gate.ts): the whole of it on a card of its
+   * own, and nothing done. The same call again keeps the card that is open. One that can't be on a card says why.
+   */
+  async ask(caller: string, tool: CardTool, args: Args, why: string, mode: Question["mode"]): Promise<Record<string, unknown>> {
+    let act: FrozenAct;
+    try { act = await this.freeze(randomUUID(), tool, args); } catch (error) { return { ran: false, why: line(error), next: "Nothing was changed and there is no card." }; }
+    const option = actOption([act]), at = new Date(this.now()).toISOString();
+    if (typeof option === "string") return { ran: false, why: option, next: "Nothing was changed and there is no card." };
+    const acts: CardAct[] = [{ ...act, letter: "A", state: "held" }], made = await this.d.store.mutateWorkspace(ASSISTANT_KEY, w => {
+      const same = w.questions.find(q => isOpen(q) && actSign(actsOf(q)) === actSign(acts));
+      if (same) return { id: same.id, fresh: null };
+      const q: Question = { id: nextQuestionId(w.questions), title: questionTitle(clipText(`${option.label}?`, QUESTION_ASK_TITLE_MAX)), question: why, options: [{ letter: "A", ...option }, { letter: "B", label: "Leave it" }], recommend: null, big: null, background: null, links: [], prKey: null, taskId: null, taskRevision: null,
+        askedBy: caller, askedAt: at, mode, answer: null, closed: null, via: "needs_you", acts };
+      w.questions.push(q);
+      return { id: q.id, fresh: q };
+    });
+    if (made.fresh) this.d.asked([made.fresh]);
+    return { ran: false, card: made.id, why, next: `Nothing was changed. ${made.id} is a card with all of it, and the developer's press there does it. Tell them in one line that it is there. Don't ask them to say or type it again, and don't call this again for it.` };
   }
   private async say(tool: CardTool, args: Args): Promise<{ said: Said; run: Dry["run"] } | { why: string }> {
     const on = ON_A_CARD[tool]!, world = await this.d.world(), given = on.now?.(args, world) ?? args;

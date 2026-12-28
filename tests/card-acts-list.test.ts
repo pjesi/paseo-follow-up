@@ -29,6 +29,7 @@ test("a new field of a settings tool is sorted: a card can change it, or only a 
   const fieldsOf = (tool: AgentTool) => tool === "set_display" ? [...DISPLAY_KEYS] : Object.keys(((TOOL_INPUT[tool] as unknown as { shape: Record<string, z.ZodType> }).shape)).filter(k => !["planId", "confirm"].includes(k));
   for (const [tool, sorted] of Object.entries(SETTING_FIELDS)) {
     const all = [...sorted.card, ...sorted.never];
+    assert.deepEqual(all, [...new Set(all)], tool);
     assert.deepEqual(all.slice().sort(), fieldsOf(tool as AgentTool).sort(), `${tool}: put the field in card, or in never when only a person sets it: a secret's file, or whom a chat line answers (server/card-acts.ts)`);
     assert.deepEqual(all.filter((f, i) => all.indexOf(f) !== i), []);
     assert.equal(refusedField(tool as AgentTool, { [sorted.card[0]!]: 1 }), null);
@@ -98,6 +99,12 @@ test("two settings changes on one option never touch the same thing: the second 
   assert.ok(refused(compass({ source: { id: "s-1", enabled: false } }), compass({ remove: "s-1" }))); assert.ok(!refused(compass({ remove: "s-1" }), compass({ remove: "s-2" })));
   assert.ok(!refused(compass({ source: { label: "One", places: [] } }), compass({ source: { label: "Two", places: [] } })), "one call adds one source");
   assert.ok(refused(reviewers("acme/app"), reviewers("acme/app"))); assert.ok(!refused(reviewers("acme/app"), reviewers("acme/web")));
+  assert.ok(refused(reviewers("acme/app"), reviewers("Acme/App")), "one repository, however it is written");
+  // One setting under two tools' names.
+  const brief = act("set_brief_settings", { change: { chatHours: 12 }, before: { queue: { chatHours: 24, sweepAt: "07:00" } } }), at = act("set_brief_settings", { change: { sweepAt: "08:30" }, before: { queue: { chatHours: 24, sweepAt: "07:00" } } });
+  assert.ok(refused(compass({ queue: { chatHours: 48 } }), brief)); assert.ok(!refused(compass({ queue: { chatHours: 48 } }), at));
+  const feature = act("set_feature", { change: { id: "prs", on: false }, before: { features: [{ id: "prs", label: "Pull requests", on: true }] } });
+  assert.ok(refused(feature, display("enable_prs", false, true))); assert.ok(!refused(feature, display("enable_issues", false, true)));
 });
 
 const flow = (id: string, name: string, more: object = {}) => ({ id, name, ship: "auto", mergeMethod: "squash", review: "team", reviewComments: "fix", reviewFix: { kind: "builtin" }, ...more });
@@ -149,7 +156,7 @@ test("put off is done only when it was put off by this press", () => {
 // Every setting on the list, by what its own read answers: [the change, what is set now, what is named, to what, from what].
 type Sample = [change: object, before: object, what: RegExp, to: RegExp, from: RegExp | null];
 const row = { id: "s-plan1", label: "Team plan", who: { name: "Dana" }, places: ["#plans"], roles: ["plan"], instructions: "Read the top.", enable_needs_you: false, enabled: true };
-const compass = { settings: { sources: [row], instructions: "Weekly.", glossary: [], routing: { suggestions: "off", urgentStrength: "high" }, expiry: { undatedDays: 7 }, cadence: "2h" }, plan: { mode: "compass", link: null }, brief: { queue: { chatHours: 24 } } };
+const compass = { settings: { sources: [row], instructions: "Weekly.", glossary: [], routing: { suggestions: "off", urgentStrength: "high" }, expiry: { undatedDays: 7 }, cadence: "2h" }, plan: { mode: "compass", link: null }, brief: { queue: { chatHours: 24 } }, inputs: { sources: [{ id: "gh", label: "GitHub", on: true }] } };
 const queue = (key: string, to: unknown, from: unknown, what: RegExp, toWords: RegExp, fromWords: RegExp): Sample => [{ [key]: to }, { queue: { [key]: from }, clock: {} }, what, toWords, fromWords];
 const SAMPLES: Partial<Record<AgentTool, Record<string, Sample>>> = {
   set_display: Object.fromEntries(SETTING_FIELDS.set_display!.card.map(k => [k, [{ [k]: "tall" }, { [k]: "wide" }, new RegExp(k.replace(/^enable_/, "").replace(/_/g, " "), "i"), /tall/, /now wide/]])),
@@ -161,6 +168,7 @@ const SAMPLES: Partial<Record<AgentTool, Record<string, Sample>>> = {
     source: [{ source: { id: "s-plan1", enabled: false } }, compass, /Source "Team plan"/, /off/, /now on/], remove: [{ remove: "s-plan1" }, compass, /Source "Team plan"/, /removed/, /now on/],
     instructions: [{ instructions: "Daily." }, compass, /Instructions/, /Daily/, /now Weekly/], glossary: [{ glossary: [{ words: "the menu", means: { workspace: "w1" } }] }, compass, /Glossary/, /the menu/, /now none/], expiry: [{ expiry: { undatedDays: 3 } }, compass, /Expiry undated days/, /3/, /now 7/],
     routing: [{ routing: { suggestions: "new-only" } }, compass, /Routing suggestions/, /new-only/, /now off/], cadence: [{ cadence: "4h" }, compass, /Cadence/, /4h/, /now 2h/], plan: [{ plan: { mode: "link" } }, compass, /Plan mode/, /link/, /now compass/], queue: [{ queue: { chatHours: 12 } }, compass, /Queue chat hours/, /12/, /now 24/],
+    inputs: [{ inputs: { on: { gh: false } } }, compass, /Reading GitHub/, /off/, /now on/],
   },
   save_reviewers: { repo: [{ repo: "acme/web", reviewers: [{ login: "dana" }] }, { config: { repos: {}, defaults: [{ login: "lee" }] } }, /reviewers for acme\/web/, /dana/, /Now the default list: lee/], reviewers: [{ repo: null, reviewers: [{ login: "dana" }] }, { config: { repos: {}, defaults: [{ login: "lee" }] } }, /default reviewers/, /dana/, /Now lee/] },
   set_feature: { id: [{ id: "prs", on: true }, { features: [{ id: "prs", label: "Pull requests", on: false }] }, /Pull requests/, /on/, /Now off/], on: [{ id: "prs", on: false }, { features: [{ id: "prs", label: "Pull requests", on: true }] }, /Pull requests/, /off/, /Now on/] },
@@ -203,7 +211,8 @@ test("every setting a card can change names what, from what and to what", () => 
     for (const re of [what, to, ...(from ? [from] : [])]) assert.match(all, re, at);
     assert.doesNotMatch(all, /\b(?:there|it)\b/i, `${at}: a name, not "there" or "it"`);
   };
-  for (const [tool, sorted] of Object.entries(SETTING_FIELDS)) for (const field of sorted.card) {
+  // The others' cards are made from every direction in tests/setting-rules.test.ts.
+  for (const [tool, sorted] of Object.entries(SETTING_FIELDS).filter(([tool]) => tool in SAMPLES || tool === "set_pr_workflow")) for (const field of sorted.card) {
     const at = `${tool}.${field}`;
     if (tool === "set_pr_workflow") { const s = SHIPS[field]; assert.ok(s, `${at}: put a sample here`); check(at, said("set_pr_workflow", { change: s[0], before: {} }, {}, works(s[1])), s[2], s[3], s[4]); continue; }
     const s = SAMPLES[tool as AgentTool]?.[field]; assert.ok(s, `${at}: put a sample here`);

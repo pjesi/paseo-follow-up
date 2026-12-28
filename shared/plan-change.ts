@@ -8,7 +8,7 @@ export const PLAN_WHOLE_MAX = 1_500;
 /** At most this many changed values; the rest are counted. */
 export const PLAN_CHANGES_MAX = 40;
 /** A value longer than this (as JSON) is cut. */
-const VALUE_MAX = 300;
+export const VALUE_MAX = 300;
 /** Fields that name a row in a list, in the order a row is keyed by. */
 const ROW_KEYS = ["repo", "id", "key", "agentId", "workspaceId", "name", "version"] as const;
 
@@ -19,7 +19,7 @@ const rowKey = (row: unknown): string | null => {
   for (const k of ROW_KEYS) if (typeof row[k] === "string" || typeof row[k] === "number") return String(row[k]);
   return null;
 };
-const clip = (v: unknown): unknown => { const text = JSON.stringify(v ?? null); return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX - 1)}…` : v; };
+export const clip = (v: unknown): unknown => { const text = JSON.stringify(v ?? null); return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX - 1)}…` : v; };
 
 /** Every string an input names (a repository, an id, a key), lower-cased, a few levels deep. */
 function named(input: unknown, out = new Set<string>(), depth = 0): Set<string> {

@@ -13,6 +13,7 @@ export type Workflows = { config: PrWorkflowConfig; logins: readonly string[] };
 type Place = { name: string; was: Record<string, unknown>; now: Record<string, unknown> };
 
 const comments = { reply: "agents reply and close review threads on GitHub by themselves", fix: "agents only push the fix, and people write the comments", off: "agents are sent no review comments" } as const;
+const COMMENTS_LET = ["off", "fix", "reply"];
 const words: Record<keyof WorkflowSettings, (v: any) => string> = {
   review: v => v === "none" ? "agents merge their own pull requests" : "a person reviews and merges",
   reviewComments: (v: keyof typeof comments) => comments[v],
@@ -31,7 +32,8 @@ const parts = (was: unknown, now: unknown, path: string): string[] => isRecord(w
   ? [...new Set([...Object.keys(isRecord(was) ? was : {}), ...Object.keys(isRecord(now) ? now : {})])].flatMap(k => parts(isRecord(was) ? was[k] : undefined, isRecord(now) ? now[k] : undefined, `${path} ${k.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`))
   : JSON.stringify(was) === JSON.stringify(now) ? [] : [`${path}: ${plain(now)} (now ${plain(was)})`];
 
-export type WorkflowWords = { label: string; detail: string; exact: unknown };
+/** `starts`: what then happens by itself, or can't be put back from the chat (server/setting-rules.ts). */
+export type WorkflowWords = { label: string; detail: string; exact: unknown; starts: string[] };
 /** The words, null when it is all that way already, or why it can't be done. */
 export function workflowWords(change: SetPrWorkflowInput, { config, logins }: Workflows): WorkflowWords | null | string {
   const next = structuredClone(config), given = { ...change };
@@ -56,6 +58,14 @@ export function workflowWords(change: SetPrWorkflowInput, { config, logins }: Wo
     const id = JSON.stringify([field, p.was[field] ?? null, p.now[field] ?? null]);
     if (JSON.stringify(p.was[field]) === JSON.stringify(p.now[field])) continue;
     groups.set(id, { field, was: p.was[field], now: p.now[field], where: [...groups.get(id)?.where ?? [], p.name] });
+  }
+  const starts: string[] = [];
+  for (const g of groups.values()) {
+    const where = andList(g.where);
+    if (g.field === "review" && g.now === "none") starts.push(`Agents then merge their own pull requests in ${where} without a review.`);
+    // The more they may do by themselves, the later in this list.
+    if (g.field === "reviewComments" && COMMENTS_LET.indexOf(g.now) > COMMENTS_LET.indexOf(g.was)) starts.push(`Then ${comments[g.now as keyof typeof comments]} in ${where}.`);
+    if (g.field === "mergeQueue" || g.field === "deploy") starts.push(`What counts as ${g.field === "deploy" ? "deployed" : "merged and queued"} in ${where} then changes, and what Follow-up does on it by itself.`);
   }
   const lets: { label: string; was: string }[] = [], rest: { text: string; where: string }[] = [];
   for (const g of groups.values()) {
@@ -85,13 +95,16 @@ export function workflowWords(change: SetPrWorkflowInput, { config, logins }: Wo
   if (gone) does.push(`delete the workflow "${gone}"`);
   if (!lets.length && !rest.length && !does.length) return null;
 
+  for (const command of new Set(next.workflows.flatMap(w => w.reviewFix.kind === "command" && JSON.stringify(workflowById(config, w.id)?.id === w.id ? workflowById(config, w.id).reviewFix : null) !== JSON.stringify(w.reviewFix) ? [w.reviewFix.command] : []))) starts.push(`Agents then run ${command} on review comments.`);
+  if (gone) starts.push(`The workflow "${gone}" is then gone, and can't be put back from the chat.`);
+
   const one = rest.length && rest.every(r => r.where === rest[0]!.where) ? ` for ${rest[0]!.where}` : "";
   const alone = !lets.length && !does.length && rest.length === 1 && rest[0]!.text.length <= 90;
   // Under a workflow's own words its single settings are said below, not counted.
   const label = [...lets.map(l => l.label), ...does, ...(rest.length && !does.length ? [alone ? `change a setting${one}: ${rest[0]!.text}` : `change ${rest.length} ${lets.length ? "more " : ""}setting${rest.length === 1 ? "" : "s"}${one}`] : [])];
   // Where stands on each line, unless the label says that very place.
   const lines = alone ? [] : [...now, ...new Set(lets.map(l => l.was)), ...rest.map(r => `${r.text}${one && !does.length ? "" : ` for ${r.where}`}.`), ...held];
-  return { label: `${label[0]![0]!.toUpperCase()}${label.join(", and ").slice(1)}`, detail: lines.join(" "),
+  return { label: `${label[0]![0]!.toUpperCase()}${label.join(", and ").slice(1)}`, detail: lines.join(" "), starts,
     exact: { places: places.map(p => [p.name, p.now]), flows: flows.map(({ id: _id, ...w }) => w), gone: gone ?? null, ...(pick ? { pick: picks(next) } : {}) } };
 }
 
