@@ -241,8 +241,9 @@ const followed = (world: CardWorld, id: unknown) => { const w = workspaceOf(worl
 const sayStarts = (tool: AgentTool, card: OnCard): OnCard => tool === "set_pr_workflow" ? card : { ...card, say(reply, args, world) {
   const said = card.say(reply, args, world);
   if (typeof said === "string") return said;
-  const changes = (reply.changes ?? []) as { key: string; from: unknown; to: unknown }[], from = Object.fromEntries(changes.map(c => [c.key, c.from]));
-  const starts = startsOf(tool, tool === "set_display" ? Object.fromEntries(changes.map(c => [c.key, c.to])) : tool === "set_question_mode" ? args : reply.change ?? args, reply.changes ? from : reply.before ?? null, world).filter(t => t !== TOO_LONG);
+  // These two answer with their changes by field. Any other's list goes by path, and what is set now is its `before`.
+  const own = tool === "set_display" || tool === "set_question_mode", changes = (own ? reply.changes ?? [] : []) as { key: string; from: unknown; to: unknown }[];
+  const starts = startsOf(tool, tool === "set_display" ? Object.fromEntries(changes.map(c => [c.key, c.to])) : tool === "set_question_mode" ? args : reply.change ?? args, own ? Object.fromEntries(changes.map(c => [c.key, c.from])) : reply.before ?? null, world).filter(t => t !== TOO_LONG);
   return starts.length ? { ...said, detail: [said.detail && !/[.!?\n]$/.test(said.detail) ? `${said.detail}.` : said.detail, ...starts].filter(Boolean).join(" ") } : said;
 } };
 
