@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { AgentActions, type AgentActionDeps, type AgentTool } from "../server/agent-actions";
 import { AgentSettingsStore } from "../server/agent-settings";
 import type { CardWorld } from "../server/card-acts";
@@ -158,6 +159,16 @@ test("a role changed in one field: the reply, the card and the save all mean the
   a.w.chat = [{ user: "Run the Assistant on codex." }];
   const other = await a.set("set_agent_setting", { role: "overseer", entry: { provider: "codex", mode: "full" } }), all = JSON.stringify((await a.f.question(other.card!)).options[0]);
   for (const part of [/provider: codex \(now claude\)/, /model: .* \(now m-3\)/, /mode: full \(now plan\)/]) assert.match(all, part);
+});
+
+test("two changes of a role on one option are refused: the second would take along what the option says of the first", async t => {
+  const a = await assistant(t), card = (...entries: SavedRole[]) => a.f.card("Shall I?", [{ label: "Yes", approves: entries.map(entry => { const id = randomUUID(); a.f.tools.plans.set(id, { tool: "set_agent_setting", args: { role: "overseer", entry } }); return id; }) }, { label: "Leave it" }]);
+  await a.agents.save("overseer", { model: "m-1", mode: "plan" });
+  for (const pair of [[{ thinking: "high" }, { model: "m-2" }], [{ model: "m-2" }, { provider: "codex", mode: "full" }]] as SavedRole[][])
+    await assert.rejects(card(...pair), /Put both into one call/, JSON.stringify(pair));
+  // In one call, the press saves all the option says.
+  await a.press(await card({ thinking: "high", model: "m-2" }));
+  const now = (await a.agents.all()).overseer; assert.deepEqual([now.model, now.thinking, now.mode], ["m-2", "high", "plan"]);
 });
 
 test("a time of day someone set is in the reply, the moment a store keeps beside it isn't", async () => {

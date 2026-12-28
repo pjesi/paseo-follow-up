@@ -392,7 +392,8 @@ const CARDS: Partial<Record<CardTool, OnCard>> = {
       : { path: [c.key], to: c.to, from: c.from, known: true, what: c.key === "mode" ? "what agents do while a question waits" : fieldWords([c.key]) }).filter(l => l.to !== l.from);
     return refusedField("set_question_mode", args) ?? (c.length ? settings(c) : NOTHING);
   } },
-  set_agent_setting: setting("set_agent_setting", { where: " of the agents" }),
+  // A role is one thing: another model or provider takes the effort, the model and the mode saved with the old one along.
+  set_agent_setting: setting("set_agent_setting", { where: " of the agents", touches: key => key.startsWith("entry") ? "entry" : key }),
   use_host_settings: setting("use_host_settings", { label(args, before) {
     const differ = (before.differ ?? []) as { setting: string }[];
     return !differ.length || String(before.pending?.host ?? "").toLowerCase() === String(args.host).toLowerCase() ? NOTHING : single("host", `Use the settings of ${name(String(args.host))} on every host`, [String(args.host).toLowerCase(), differ.map(d => d.setting).sort()], `They differ in: ${differ.map(d => d.setting).join(", ")}.`);
