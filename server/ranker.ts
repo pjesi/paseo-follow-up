@@ -14,7 +14,7 @@ import {
   damped, emptyReasons, fillReasons, rankChatSince, RANK_READS, workspaceInputs, healthLine, inRankWindow, RANK_STRICT, REASON_SYSTEM, reasonInputs, reasonReplySchema, stableInputs, rankPrompt, rankReplySchema, RANK_SYSTEM, rankWorkstream, toPriorities,
   type NotStarted, type RankAsked, type RankEvent, type RankInputs, type RankIssue, type RankMessage, type RankPlanning, type RankReview, type RankSource, type SourceHealth,
 } from "../shared/ranker";
-import { hasNews, newParts, RANK_ANYWAY_MS, rankSeen } from "./rank-changes";
+import { newParts, RANKED_KEPT, RANKINGS_KEPT, rankSeen } from "./rank-changes";
 import type { Priority } from "../shared/priorities";
 import type { RankCompassNote } from "../shared/compass";
 import type { WorkstreamRow } from "../shared/overseer";
@@ -241,8 +241,8 @@ export const rankerStateSchema = z.object({
   planTried: z.object({ url: z.string(), at: z.string(), why: z.string() }).nullable().default(null),
   /** What the last ranking read, as short hashes a part (server/rank-changes.ts). */
   seen: z.record(z.string(), z.array(z.string())).catch({}).default({}),
-  /** At each scheduled turn that found a change: which parts had news since the last ranking (names only), and whether it was skipped. */
-  changed: z.array(z.object({ at: z.string(), trigger: z.string(), skipped: z.boolean(), parts: z.array(z.string()) })).catch([]).default([]),
+  /** The last rankings: which parts had changed since the one before (names only), and the first workspaces in order (ids only). It decides nothing. */
+  rankings: z.array(z.object({ at: z.string(), trigger: z.string(), changed: z.array(z.string()), first: z.array(z.string()) })).catch([]).default([]),
   /** Changes marked (`markDue`) that no ranking has taken in yet. */
   due: z.number().int().nonnegative().catch(0).default(0),
   /**
@@ -252,9 +252,7 @@ export const rankerStateSchema = z.object({
   calendar: z.object({ day: z.string(), at: z.string(), events: z.array(z.object({ title: z.string(), start: z.string().nullable(), end: z.string().nullable().optional(), url: z.string().nullable(), guests: z.number().nullable().optional() })) }).nullable().default(null),
 });
 export type RankerState = z.infer<typeof rankerStateSchema>;
-const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, planTried: null, due: 0, prev: {}, model: null, calendar: null, seen: {}, changed: [] };
-/** Turns `changed` keeps: over a week of an hourly ranking's workdays. */
-const CHANGED_KEPT = 80;
+const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, planTried: null, due: 0, prev: {}, model: null, calendar: null, seen: {}, rankings: [] };
 
 export type RankTrigger = "schedule" | "manual" | "overseer";
 export type RankResult = {
@@ -505,17 +503,12 @@ export class Ranker {
       await save({ last: last({ ok: false, skipped: "sources", error: "No outside source could be read." }) });
       return base({ skipped: "sources", health, healthLine: healthLine(health), error: "No outside source could be read." });
     }
-    const seen = rankSeen(inputs, JSON.stringify([role.provider, role.model, role.thinking, RANK_SYSTEM])), parts = newParts(s.seen, seen);
-    const log = (skipped: boolean) => Object.keys(s.seen).length && parts.length ? { changed: [...s.changed, { at: new Date(this.now()).toISOString(), trigger, skipped, parts }].slice(-CHANGED_KEPT) } : {};
-    const stored = (await this.d.priorities.read()).filter(p => p.by === "ranker");
-    // Only an agent started or stopped, checks still run, or a PR merged: a scheduled turn waits for news, unless the
-    // turn after this one would come too late (a-ranking-waits-for-news). `seen` stays the last ranking's, so changes add up.
-    const quiet = trigger === "schedule" && stored.length > 0 && !hasNews(parts) && started - (Date.parse(s.lastModelAt ?? "") || 0) + Math.max(role.cadenceMinutes * 60_000, DUE_EVERY_MS) <= RANK_ANYWAY_MS;
     // Nothing changed: keep the ranking, re-stamping it before it goes stale.
-    if (!force && (hash === s.lastHash || quiet)) {
+    if (!force && hash === s.lastHash) {
+      const stored = (await this.d.priorities.read()).filter(p => p.by === "ranker");
       const newest = stored.reduce((m, p) => p.at > m ? p.at : m, "");
       if (!dryRun && stored.length && started - Date.parse(newest) > RESTAMP_MS) await this.d.priorities.write(stored.map(p => ({ ...p, at: new Date(started).toISOString() })), false);
-      await save({ ...log(true), last: last({ ok: true, skipped: "same", top: this.titled(stored, inputs).sort((a, b) => b.score - a.score)[0]?.title ?? null }) });
+      await save({ last: last({ ok: true, skipped: "same", top: this.titled(stored, inputs).sort((a, b) => b.score - a.score)[0]?.title ?? null }) });
       return base({ ok: true, skipped: "same", health, healthLine: healthLine(health), notStarted: s.notStarted, priorities: this.titled(stored, inputs) });
     }
     if (runsToday >= role.dailyCap && trigger !== "manual") {
@@ -580,7 +573,11 @@ export class Ranker {
     // The ranker's own job: stored directly (set_priorities without the confirm step), replacing its last ranking.
     if (!dryRun && priorities.length) await this.d.priorities.write(priorities, true);
     const titled = this.titled(priorities, inputs);
-    await save({ ...log(false), seen, lastHash: hash, lastModelAt: at, runsToday: runsToday + 1, notStarted, prev, model: { provider: role.provider, costUsd: cost }, last: last({ ok: true, top: titled[0]?.title ?? null, ...usage }) });
+    // What changed since the last ranking and what this one gave, so a week of them shows which rankings weren't needed.
+    const seen = rankSeen(inputs, JSON.stringify([role.provider, role.model, role.thinking, system]));
+    const first = [...priorities].sort((a, b) => b.score - a.score).slice(0, RANKED_KEPT).map(p => p.workspaceId);
+    const rankings = [...s.rankings, { at, trigger, changed: newParts(s.seen, seen), first }].slice(-RANKINGS_KEPT);
+    await save({ seen, rankings, lastHash: hash, lastModelAt: at, runsToday: runsToday + 1, notStarted, prev, model: { provider: role.provider, costUsd: cost }, last: last({ ok: true, top: titled[0]?.title ?? null, ...usage }) });
     return base({ ok: true, priorities: titled, notStarted, health, healthLine: healthLine(health), costUsd: cost, durationMs, dropped });
   }
 

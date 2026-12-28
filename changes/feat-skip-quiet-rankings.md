@@ -1,1 +1,0 @@
-- AI priority no longer ranks again just because an agent started or stopped, checks are still running, or a pull request merged. It still ranks at least every few hours, and Re-rank now always works.

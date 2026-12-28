@@ -2,16 +2,15 @@ import { createHash } from "node:crypto";
 import type { RankInputs } from "../shared/ranker";
 
 /**
- * What a ranking read, part by part, so the next one can be skipped when nothing in it can move the order
- * (a-ranking-waits-for-news). Each part is a list of short hashes, one an entry; a part has news when it holds an entry
- * the last ranking didn't have. So a merged PR (its open entry is gone) is no news, and a new or reopened one is.
- * Hashes only: ranker.json never holds the material itself.
+ * What a ranking read, part by part, so the next one can say which parts changed (a-ranking-says-what-changed). Each part
+ * is a list of short hashes, one an entry; a part changed when it holds an entry the last ranking didn't have. So a merged
+ * PR shows under "merged PRs" and not as a change of the open ones. Hashes only: ranker.json never holds the material.
  */
 export type RankSeen = Record<string, string[]>;
-/** Parts that are logged but never a reason to rank: agents starting and stopping, checks still running, merged PRs. */
-export const NO_NEWS: ReadonlySet<string> = new Set(["agents", "running checks", "merged PRs"]);
-/** The longest a scheduled ranking is skipped for those: the next turn after it always ranks. */
-export const RANK_ANYWAY_MS = 3 * 3_600_000;
+/** Rankings the log keeps: over a week of an hourly ranking's workdays. */
+export const RANKINGS_KEPT = 80;
+/** Places a logged ranking keeps: the first ten, and room to see what came near them. */
+export const RANKED_KEPT = 15;
 
 /** No result yet (`WorkstreamPr.checks`). */
 const RUNNING = /^(pending|not_started|unknown)$/;
@@ -23,7 +22,7 @@ export function rankSeen(inputs: RankInputs, rules: string): RankSeen {
   // "#12 open checks passed" is the PR, its state and how its checks ended.
   const prs = live.flatMap(w => w.prs.map(p => { const [head, checks] = p.split(" checks "); const [ref, ...state] = head.split(" "); return { id: w.id, ref, state: state.join(" "), checks }; }));
   const pick = (f: (p: (typeof prs)[number]) => boolean, of: (p: (typeof prs)[number]) => unknown[]) => prs.filter(f).map(p => short(of(p)));
-  // Everything from outside is one entry a part: any change to it is news.
+  // Everything from outside is one entry a part: any change to it shows.
   const whole = (x: readonly unknown[] | null | undefined) => x?.length ? [short(x.map(i => JSON.stringify(i)).sort())] : [short(null)];
   return {
     "workspaces": rows(() => null), "titles": rows(w => w.title), "branches": rows(w => w.branch), "keys": rows(w => w.keys),
@@ -39,9 +38,7 @@ export function rankSeen(inputs: RankInputs, rules: string): RankSeen {
   };
 }
 
-/** The parts with an entry the last ranking didn't have. A part it never recorded has news, so a new input counts at once. */
+/** The parts with an entry the last ranking didn't have. A part it never recorded counts as changed. */
 export function newParts(last: RankSeen, now: RankSeen): string[] {
   return Object.keys(now).filter(k => { const had = last[k] && new Set(last[k]); return !had || now[k].some(e => !had.has(e)); });
 }
-/** Whether any of these parts can move the order. */
-export const hasNews = (parts: readonly string[]) => parts.some(p => !NO_NEWS.has(p));
