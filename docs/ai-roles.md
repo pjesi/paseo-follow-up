@@ -531,15 +531,10 @@ it answers itself, bigger work goes to a new workspace.
     link, else the newest a Compass source with Posts the plan shared (or last week's).
 - **Prompt size.** The role's `maxPromptChars` defaults to 120k characters: at real sizes (2026-12-16) the larger
   queue and chat window came to about 75k, 1.3× the earlier input. Over the cap, resting workstreams and list tails go first.
-- **It reads what the order needs** (invariant 1308.5, `ranking-reads-what-it-needs`). A live workspace's row lists its open
-  PRs and only counts the merged and closed ones; a resting workspace is one short line (code, title, keys) under RESTING;
-  no link is sent, the code adds it from the issue or PR a source's label names. Rows go by a short code (`rankCodes`), two
-  codes always at least two characters apart, so a slip names no workspace: `decodeReply` drops an unknown code and the log
-  counts it, with the live workspaces the reply left out.
-- **Which part changed** (`rankParts`): `ranker.json` keeps, for the last rankings (`CHANGED_KEPT`), the names of the parts that changed
-  since the ranking before ("asks", "checks", "merged and closed PRs"), never what is in them. It decides nothing yet.
+- **It reads what the order needs** (invariant 1308.5, `ranking-reads-what-it-needs`). A workspace's row lists its open PRs
+  and only counts the merged and closed ones, and no link is sent: the code adds it from the issue or PR a source's label names.
 - **Replies are kept item by item** (invariant 957, `ranker-reply-kept-item-by-item`). `parseJsonReply` repairs almost-JSON
-  (a stray closer, a trailing comma, a cut-off end; `repairJson`). `rankReplySchema` keeps every item with a workspace code and a
+  (a stray closer, a trailing comma, a cut-off end; `repairJson`). `rankReplySchema` keeps every item with a workspace id and a
   score (text numbers read as numbers, held to 0–100) and counts the rest in `invalid`, which goes to the log. A reply
   that still isn't JSON, or whose every item was bad, is asked once more (`rank-retry`); a second failure fails the run.
 - **When it runs.** It hashes its inputs and calls the model only when they changed. It runs hourly on the
