@@ -10,6 +10,8 @@
   The file also holds `enable_wait` ([wait.md](wait.md)).
 - **Store.** `server/agent-settings.ts` has the store (`AgentSettingsStore`, with serialized atomic writes) and
   `ProviderCatalog`.
+  - An agent's change keeps the fields it doesn't name; the app's replaces the whole entry
+    ([rpcs-and-tools.md](rpcs-and-tools.md#a-change-keeps-what-it-does-not-name), `server/saved-parts.ts`).
   - The catalog is Paseo's provider snapshot. It's read only when the settings screen opens and cached for 10
     minutes.
   - `providersFor` offers every provider in the catalog to every role. `CLI_JOB_PROVIDERS` (Claude, Codex, Pi) only
@@ -466,6 +468,9 @@ it answers itself, bigger work goes to a new workspace.
     set now, and takes the press when that can't be read. How pull requests ship is judged by what it does in each repository (`starts` in
     `server/workflow-words.ts`), not by the field. `NOT_A_SETTING` says why every other tool isn't one, and
     `tests/setting-rules.test.ts` fails on a new tool or field that is on neither.
+  - **What is judged is the whole change**: the rule, the card's words and the save all read it with the saved parts filled
+    in (`server/saved-parts.ts`), so a field that moves because another was named (a role's model when its provider
+    changes, a New action's mode when none is given) is judged and shown too.
   - **At its confirm** (`changeSetting`; `set_auto_send`, `clear_hold` and `track`, which act at once, as they are called): any field that starts something puts the
     whole call on a card, whatever was said. Otherwise it is done when the developer wrote something this turn
     (`TheirWord.wrote`: no pick, notice, quote or other agent's words), and is a card when they didn't or the chat can't be read.

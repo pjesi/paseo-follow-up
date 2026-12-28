@@ -1,4 +1,5 @@
-import { andList } from "../shared/dispatch";
+import type { RoleConfig, SavedRole } from "../shared/agent-settings";
+import { andList, type DispatchAction } from "../shared/dispatch";
 import { FEATURES, featureById } from "../shared/features.mjs";
 import { changedValues, jsonSize, PLAN_CHANGES_MAX, VALUE_MAX } from "../shared/plan-change";
 import { QUESTION_MODES } from "../shared/questions";
@@ -7,6 +8,7 @@ import { SECRET_LIFETIMES } from "../shared/secret-requests";
 import type { SetPrWorkflowInput } from "../shared/workflows";
 import type { AgentTool } from "./agent-actions";
 import type { CardWorld } from "./card-acts";
+import { actionAfter, roleChange } from "./saved-parts";
 import { workflowWords } from "./workflow-words";
 
 /**
@@ -86,10 +88,14 @@ const sourceRules: Record<string, Rule> = {
   id: null, label: null, instructions: null, enable_needs_you: null, enabled: on("Follow-up then reads that source by itself."),
   who: "Follow-up then reads what other people write.", places: "Follow-up then reads other places by itself.", roles: "What Follow-up takes from that source by itself then changes.",
 };
+/** What decides an action's mode: its own, else its provider's default, else New's agent's. */
+const modeOf = (agent: Args | null | undefined): string => agent?.mode ? `mode ${agent.mode}` : agent?.provider ? `default of ${agent.provider}` : "";
 const CADENCE = ["off", "4h", "2h", "1h"];
 
 // ---------- agents ----------
 
+/** Every field of a role that will be other than it is. */
+const moved = (row: RoleConfig, entry: SavedRole) => { const { was, is } = roleChange(row, entry); return Object.fromEntries(Object.entries(is).filter(([k, v]) => !same(v, was[k]))); };
 const MORE_RUNS = "That agent then runs more by itself.";
 const roleRules: Record<string, Rule> = {
   provider: null, model: null, thinking: null, renameWords: null, renameChars: null,
@@ -142,7 +148,8 @@ export const SETTINGS: Partial<Record<AgentTool, Setting>> = {
   }),
   set_agent_setting: plain((change, before) => {
     const { role, entry, ...rest } = change, now = ((before?.roles ?? []) as Args[]).find(r => r.role === role), landed = before?.landedCloses;
-    return { to: { ...rest, ...(entry === undefined ? {} : { entry }) }, name: path => path[0] === "entry" ? path[1] === "same" ? `the ${role} agent on another agent's settings` : `${role}${under(path.slice(1))}` : null, from: before ? {
+    // The role as it will run, so what goes along with the change (another provider's mode) is judged and said too.
+    return { to: { ...rest, ...(entry === undefined ? {} : { entry: entry && now ? moved(now as RoleConfig, entry) : entry }) }, name: path => path[0] === "entry" ? path[1] === "same" ? `the ${role} agent on another agent's settings` : `${role}${under(path.slice(1))}` : null, from: before ? {
       entry: now, agent_messages_per_hour: before.agentMessagesPerHour, landed_closes: landed && { dry_run: landed.dryRun, settle_hours: landed.settleHours, release_sources: landed.releaseSources },
       turn_dispositions: before.turnDispositions && { dry_run: before.turnDispositions.dryRun }, task_updates: before.taskUpdates && { dry_run: before.taskUpdates.dryRun }, outdated_asks: before.outdatedAsks && { dry_run: before.outdatedAsks.dryRun } } : {} };
   }, {
@@ -194,9 +201,10 @@ export const SETTINGS: Partial<Record<AgentTool, Setting>> = {
   use_sidebar_view: plain(change => ({ to: { view: change.view ?? "follow-up" }, from: {} }), { view: null }),
   set_dispatch_actions: plain(({ change }, before) => {
     const now = ((before?.actions ?? []) as Args[]).find(a => a.id === (change?.action?.id ?? change?.id));
-    // A new one that nobody ran yet starts nothing.
-    return { to: { change }, from: { change: change?.op === "upsert" ? { op: "upsert", action: now ?? (before ? { ...Object.fromEntries(Object.keys(change.action).map(k => [k, null])) } : undefined) } : change?.op === "hide" ? { ...change, hidden: now?.hidden } : undefined }, name: path => `the action "${now?.name ?? change?.action?.name ?? "of New"}",${under(path.slice(2))}` };
-  }, { change: (to, was) => to?.op === "move" || to?.op === "hide" ? null : to?.op === "upsert" ? to.action?.agent?.mode && to.action.agent.mode !== was?.action?.agent?.mode ? "What an agent started with that action may do without asking then changes." : null : `What was changed is then gone. ${GONE}` }),
+    // A new one that nobody ran yet starts nothing. An agent named in part keeps the rest of the one it has.
+    const to = change?.op === "upsert" ? { ...change, action: actionAfter(now as DispatchAction | undefined, change.action) } : change;
+    return { to: { change: to }, from: { change: change?.op === "upsert" ? { op: "upsert", action: now ?? (before ? { ...Object.fromEntries(Object.keys(change.action).map(k => [k, null])) } : undefined) } : change?.op === "hide" ? { ...change, hidden: now?.hidden } : undefined }, name: path => `the action "${now?.name ?? change?.action?.name ?? "of New"}",${under(path.slice(2))}` };
+  }, { change: (to, was) => to?.op === "move" || to?.op === "hide" ? null : to?.op === "upsert" ? modeOf(to.action?.agent) !== modeOf(was?.action?.agent) && (to.action?.agent?.mode || was?.action?.name) ? "What an agent started with that action may do without asking then changes." : null : `What was changed is then gone. ${GONE}` }),
   set_dispatch_settings: plain((change, before) => ({ to: change, from: before ?? {} }), { rules: null, bases: null, noTeam: null }),
   telegram_act: plain(({ action, ...change }, before) => ({ to: change, from: before ? { enable_redaction: before.redaction?.enable_redaction, rules: before.redaction?.rules, enable_reactions: before.reactions, enable_questions: before.questions } : {}, name: ([f]) => `Telegram's ${f === "rules" ? "redaction rules" : f!.replace("enable_", "")}` }), {
     action: null, secret_file: null, who: null, enable_redaction: to => to === false ? "What goes to Telegram is then sent as written." : null, rules: "What is cut out of messages to Telegram then changes.",

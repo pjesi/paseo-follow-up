@@ -8,7 +8,7 @@ import { PrWorkflowStore } from "../server/pr-workflow";
 import type { SettingGate } from "../server/setting-gate";
 import { TheirWord, type TurnNow } from "../server/their-word-gate";
 import { saveWorkflow } from "../server/workflow-words";
-import { unnotedWrites } from "../server/write-notes";
+import { capturedWrites, noteWrite, unnotedWrites } from "../server/write-notes";
 import { roleSummary, type SavedRole } from "../shared/agent-settings";
 import { answerMessage, isOpen, type Question } from "../shared/questions";
 import { workflowFor } from "../shared/workflows";
@@ -32,8 +32,8 @@ async function assistant(t: Parameters<typeof heldFixture>[0] & Parameters<typeo
     if (method === "follow.agent-settings") return view();
     if (method === "follow.pr-workflow") return {};
     w.calls.push(method); await w.between?.(); w.between = null;
-    if (method === "follow.set-agent-setting") { if (input.role) await agents.save(input.role, input.entry as SavedRole | null); if (input.agent_messages_per_hour !== undefined) await agents.setAgentMessagesPerHour(input.agent_messages_per_hour); return view(); }
-    if (method === "follow.set-pr-workflow") return flows.mutate(c => saveWorkflow(c, input, logins));
+    if (method === "follow.set-agent-setting") { if (input.role) await agents.save(input.role, input.entry as SavedRole | null, true); if (input.agent_messages_per_hour !== undefined) await agents.setAgentMessagesPerHour(input.agent_messages_per_hour); return view(); }
+    if (method === "follow.set-pr-workflow") return flows.mutate(c => saveWorkflow(c, input, logins, true));
     throw new Error(`no ${method} here`);
   } };
   const world = async (): Promise<CardWorld> => ({ state: await f.parts.store.snapshot(), rows: [], now: NOW, timeZone: "Europe/Lisbon", workflows: { config: await flows.read(), logins } });
@@ -140,4 +140,28 @@ test("a change longer than an option can say still gets its card: the card's own
   const sources = Array.from({ length: 50 }, (_, i) => ({ repo: `acme/quite-a-long-repository-name-${i}`, kind: "npm", package: `quite-a-long-package-name-${i}` }));
   const long = await a.f.parts.acts.ask(a.ME, "set_agent_setting", { landed_closes: { release_sources: sources } }, "Why.", "work-around");
   assert.equal(long.card, undefined); assert.match(String(long.why), /Settings/);
+});
+
+test("a role changed in one field: the reply, the card and the save all mean the rest as it is", async t => {
+  const a = await assistant(t), of = async (role: "overseer" | "about") => (await a.agents.all())[role];
+  await a.agents.save("overseer", { model: "m-1", mode: "plan" }); await a.agents.save("about", { dailyCap: 5, maxPromptChars: 8_000 });
+  a.w.chat = [{ user: "Use m-2 for the Assistant and the summaries." }];
+  assert.deepEqual((await a.set("set_agent_setting", { role: "overseer", entry: { model: "m-2" } })).changed, [{ at: "roles.overseer.model", before: "m-1", after: "m-2" }]);
+  assert.equal((await a.set("set_agent_setting", { role: "about", entry: { model: "m-2" } })).card, undefined);
+  assert.deepEqual([(await of("overseer")).mode, (await of("about")).dailyCap, (await of("about")).maxPromptChars], ["plan", 5, 8_000]);
+  // In a turn nobody asked it: the card says one setting, and its press changes that one.
+  a.w.chat = [];
+  const out = await a.set("set_agent_setting", { role: "overseer", entry: { model: "m-3" } }), said = (await a.f.question(out.card!)).options[0]!;
+  assert.match(said.label, /model: m-3 \(now m-2\)/); await a.press(out.card!);
+  assert.deepEqual([(await of("overseer")).model, (await of("overseer")).mode], ["m-3", "plan"]);
+  // Another provider takes the mode along: that is on the card too.
+  a.w.chat = [{ user: "Run the Assistant on codex." }];
+  const other = await a.set("set_agent_setting", { role: "overseer", entry: { provider: "codex", mode: "full" } }), all = JSON.stringify((await a.f.question(other.card!)).options[0]);
+  for (const part of [/provider: codex \(now claude\)/, /model: .* \(now m-3\)/, /mode: full \(now plan\)/]) assert.match(all, part);
+});
+
+test("a time of day someone set is in the reply, the moment a store keeps beside it isn't", async () => {
+  const change = async (was: object, is: object) => (await capturedWrites(async () => noteWrite(was, is))).changed.map(c => [c.at, c.before]);
+  assert.deepEqual(await change({ queue: { sweepAt: "07:00", chatHours: 24 } }, { queue: { sweepAt: "09:00", chatHours: 48 } }), [["queue.sweepAt", "07:00"], ["queue.chatHours", 24]]);
+  assert.deepEqual(await change({ link: "a", linkAt: "2026-01-02T03:04:05.000Z", enabledAt: null }, { link: "b", linkAt: "2026-01-03T03:04:05.000Z", enabledAt: 1_700_000_000 }), [["link", "a"]]);
 });
