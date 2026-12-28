@@ -5,7 +5,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { AiJobs, childEnv, type RunInput } from "../server/ai-jobs";
 import { canonicalArtifactUrl, ghAccounts, inputsHash, liveRankSources, PLAN_ENV, planReplySchema, rankKey, rankIssue, parseSlackSearch, planArgs, Ranker, RANKER_ROLE_DEFAULT, type RankSources } from "../server/ranker";
-import { damped, emptyReasons, healthLine, inRankWindow, paseoReason, rankPrompt, reasonInputs, workspaceInputs, RANK_SYSTEM, rankWorkstream, toPriorities, type RankInputs } from "../shared/ranker";
+import { damped, decodeReply, emptyReasons, rankCodes, rankParts, healthLine, inRankWindow, paseoReason, rankPrompt, reasonInputs, workspaceInputs, RANK_SYSTEM, rankWorkstream, toPriorities, type RankInputs } from "../shared/ranker";
 import { PriorityStore } from "../server/priorities";
 import { parseIssuePage, salvageArray } from "../shared/linear-issues";
 import { clockFor, defaultWorkdays } from "../shared/linear-queue";
@@ -27,6 +27,9 @@ const LINEAR = [
   { key: "ACME-2468", title: "Moss empty pots", priority: "Urgent", status: "In Progress", due: "2026-11-10", project: "Garden", milestone: "Fern launch", url: "https://linear.app/x/issue/ACME-2468" },
   { key: "ACME-7500", title: "Audit log retention", priority: "High", status: "Todo", due: null, project: null, milestone: null, url: "https://linear.app/x/issue/ACME-7500", change: "raised Low → High" },
 ];
+/** A fake model's reply names workspaces by the codes of the prompt it got; the tests write ids. */
+const coded = (text: string, ids: readonly string[]) => { const codes = rankCodes(ids); return text.replace(/"workspace":"([^"]+)"/g, (all, id) => codes.has(id) ? `"workspace":"${codes.get(id)}"` : all); };
+const codeOf = (id: string, rows: readonly { workspaceId: string }[]) => rankCodes(rows.map(r => r.workspaceId)).get(id)!;
 const reply = (over: object = {}) => JSON.stringify({
   priorities: [
     { workspace: "export", score: 60, reason: "Review requested by Avi", sources: [{ kind: "github", label: "#45", url: "https://evil.example/x" }] },
@@ -39,10 +42,10 @@ const reply = (over: object = {}) => JSON.stringify({
 
 function fixture(t: any, opts: { tight?: () => boolean; sources?: Partial<RankSources>; reply?: () => string; rows?: WorkstreamRow[]; role?: Partial<typeof RANKER_ROLE_DEFAULT>; planningUrl?: string | null; log?: (line: string) => void } = {}) {
   const calls: RunInput[] = []; const reads: Record<string, number> = { linear: 0, slack: 0, github: 0, planning: 0 };
-  let now = NOW;
+  let now = NOW, rows = opts.rows ?? ROWS;
   return (async () => {
     const dir = await tempDir(t, "ranker-");
-    const jobs = new AiJobs({ runner: async input => { calls.push(input); return { text: (opts.reply ?? reply)(), costUsd: 0.012, inputTokens: 3000, outputTokens: 400 }; } });
+    const jobs = new AiJobs({ runner: async input => { calls.push(input); return { text: coded((opts.reply ?? reply)(), rows.map(r => r.workspaceId)), costUsd: 0.012, inputTokens: 3000, outputTokens: 400 }; } });
     const priorities = new PriorityStore(dir);
     const sources: RankSources = {
       async linear() { reads.linear++; return LINEAR; },
@@ -51,7 +54,6 @@ function fixture(t: any, opts: { tight?: () => boolean; sources?: Partial<RankSo
       async planning() { reads.planning++; return { title: "Week 46", url: "https://claude.ai/artifact/abc", items: [{ level: "milestone", title: "Fern launch", keys: ["ACME-2468"] }] }; },
       ...opts.sources,
     };
-    let rows = opts.rows ?? ROWS;
     const ranker = new Ranker({ directory: dir, jobs, sources, priorities, workstreams: async () => rows, role: async () => ({ ...RANKER_ROLE_DEFAULT, ...opts.role }), enabled: async () => true, ...(opts.tight ? { tight: async () => opts.tight!() } : {}),
       planningUrl: async () => opts.planningUrl === undefined ? "https://claude.ai/artifact/abc" : opts.planningUrl, now: () => now, log: opts.log ?? (() => {}),
       // A developer whose week is Sunday to Thursday (their zone's usual week, read from the zone, not built in).
@@ -71,7 +73,7 @@ test("ranker: set_priorities from the ranker stores its ranking, replacing the l
   const moss = stored.find(p => p.workspaceId === "moss")!;
   assert.equal(moss.reason, "ACME-2468 · Urgent · due today", "one line");
   assert.equal(moss.by, "ranker");
-  assert.equal(stored.find(p => p.workspaceId === "export")!.sources[0].url, undefined, "a url the material didn't have is dropped");
+  assert.equal(stored.find(p => p.workspaceId === "export")!.sources[0].url, "https://github.com/acme/app/pull/45", "the material's own link for the PR it names, never the reply's");
   assert.equal(moss.sources[0].url, "https://linear.app/x/issue/ACME-2468");
   assert.deepEqual(r.notStarted.map(n => n.key), ["ACME-7500"], "read from the queue, not the model: raised to High, no workstream (the model's invented and covered keys are ignored)");
   assert.deepEqual(r.dropped, ["ghost"]);
@@ -156,7 +158,7 @@ test("ranker: a failing source is reported, not fatal; the plan is read once a d
   const r = await f.ranker.run({ trigger: "manual" });
   assert.equal(r.ok, true); assert.equal(r.health.slack, "failed"); assert.equal(r.healthLine, "Chat unavailable");
   assert.deepEqual((await f.ranker.state()).errors, { slack: "mcpproxy down" }, "the failed read's line, for Settings → Connections's Sources");
-  assert.deepEqual(logged, ["[follow-up] ranker: slack read failed: mcpproxy down"], "the daemon log says why");
+  assert.deepEqual(logged.filter(l => l.includes("read failed")), ["[follow-up] ranker: slack read failed: mcpproxy down"], "the daemon log says why");
   assert.match(f.calls[0].prompt, /SLACK[^\n]*:\n\(none\)/);
   assert.match(f.calls[0].prompt, /milestone · Fern launch · ACME-2468/);
   f.setNow(NOW + 2 * 3_600_000); await f.ranker.run({ trigger: "manual", force: true });
@@ -181,7 +183,7 @@ test("rank inputs: the hash ignores order, the prompt stays inside its cap and d
   const full = rankPrompt(big, "2026-11-10", 1_000_000);
   const capped = rankPrompt(big, "2026-11-10", 8000);
   assert.ok(full.length > 8000); assert.ok(capped.length <= 8000, `${capped.length}`);
-  assert.ok(capped.includes("w0 ·") && !capped.includes("· resting ·"), "resting ones go first");
+  assert.ok(capped.includes(`${rankCodes(big.workstreams.map(w => w.id)).get("w0")} ·`) && full.includes("RESTING") && !capped.includes("RESTING"), "resting ones go first");
 });
 
 test("rank reply: unknown workspaces, duplicates and invented keys never reach Home", () => {
@@ -286,8 +288,8 @@ test("codex fix 2: empty reasons get one small follow-up for just those workspac
   assert.match(f.calls[0].system, /every object in "priorities" has a "reason"/, "non-Claude models get the reason rule restated");
   const retry = f.calls[1];
   assert.match(retry.system, /write the one-line reason/);
-  for (const w of many.slice(0, 2)) assert.ok(!retry.prompt.includes(`${w.workspaceId} ·`), "workspaces that had a reason aren't sent again");
-  for (const w of many.slice(2)) assert.ok(retry.prompt.includes(`${w.workspaceId} ·`));
+  for (const w of many.slice(0, 2)) assert.ok(!retry.prompt.includes(`· ${w.title} ·`), "workspaces that had a reason aren't sent again");
+  for (const w of many.slice(2)) assert.ok(retry.prompt.includes(`· ${w.title} ·`));
   assert.ok(retry.prompt.length < f.calls[0].prompt.length);
   const by = new Map(r.priorities.map(p => [p.workspaceId, p]));
   assert.equal(by.get("w0")!.reason, "Fact about Workspace 0", "filled from the follow-up");
@@ -331,7 +333,8 @@ test("codex fix 4: a workspace whose own inputs didn't change moves at most 10 p
   const by = new Map(second.priorities.map(p => [p.workspaceId, p.score]));
   assert.equal(by.get("a"), 75, "85 → 48 held to 75: nothing about it changed");
   assert.equal(by.get("b"), 50, "b's own inputs didn't change either: 40 → at most 50");
-  assert.match(f.calls[1].prompt, /PREVIOUS RANKING \(id · score\):\na · 85\nb · 40/, "the model sees the last ranking");
+  const two = [ws("a"), ws("b")];
+  assert.ok(f.calls[1].prompt.includes(`PREVIOUS RANKING (code · score):\n${codeOf("a", two)} · 85\n${codeOf("b", two)} · 40`), "the model sees the last ranking");
   // News for b (a Slack line naming its key): it may move freely.
   const inputs: RankInputs = { workstreams: [rankWorkstream(ws("b", { keys: ["ACME-2"] }))], linear: [], slack: [], github: [], planning: null };
   const withNews = { ...inputs, slack: [{ where: "DM", who: "Omar", text: "ACME-2 needs your review today", at: null }] };
@@ -461,4 +464,80 @@ test("ranker: the queue and the chat reads carry about 100 items", async () => {
   const { ROLE_DEFAULTS } = await import("../shared/agent-settings");
   assert.equal(RANKER_ROLE_DEFAULT.maxPromptChars, 120_000);
   assert.equal(ROLE_DEFAULTS.ranker.maxPromptChars, 120_000);
+});
+
+const pr = (n: number, state: string, checks = "passed") => ({ key: `acme/app#${n}`, number: n, state, checks, threads: 0, url: null }) as WorkstreamRow["prs"][number];
+const material = (rows: WorkstreamRow[], over: Partial<RankInputs> = {}): RankInputs => ({ workstreams: rows.map(rankWorkstream), linear: LINEAR, slack: [], github: [], planning: null, ...over });
+
+test("ranking-reads-what-it-needs: merged and closed PRs are counts, no link and no workspace id is in the prompt", () => {
+  const rows = [ws("wks_moss", { title: "Fern moss sync", branch: "tom/moss", prs: [pr(5001, "OPEN", "failed"), ...Array.from({ length: 300 }, (_, i) => pr(1000 + i, "MERGED")), pr(4001, "CLOSED")] }), ws("wks_rest", { title: "Old spike", branch: null, dormant: true, group: "quiet" })];
+  const inputs = material(rows, { github: [{ repo: "acme/app", number: 45, title: "Parcel export", url: "https://github.com/acme/app/pull/45", author: "avi" }],
+    calendar: [{ title: "Garden sync", start: "10:00", url: "https://calendar.example/e/1" }], asks: [{ source: "acme-db", items: [{ title: "Orders", why: "new rows", url: "https://db.example/1", due: null }] }],
+    compass: [{ source: "Plans", role: "priorities", strength: "high", until: null, what: "Moss first", workspace: "wks_moss", by: "Dana", quote: "moss first" }] as RankInputs["compass"] });
+  const prompt = rankPrompt(inputs, "2026-11-10", 120_000, [{ id: "wks_moss", score: 70 }]);
+  assert.ok(prompt.includes("#5001 open checks failed, 300 merged, 1 closed"), "the open PR in full, the rest counted");
+  assert.doesNotMatch(prompt, /#1000|#4001|https?:|wks_/);
+  assert.ok(prompt.length < 2_000, `${prompt.length}: a long history of merged PRs costs nothing`);
+});
+
+test("ranking-reads-what-it-needs: a resting workspace keeps one short line, with every key the material names", () => {
+  const keys = ["ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5"];
+  const rows = [ws("moss"), ws("old", { title: "Old spike on export", dormant: true, group: "quiet", keys, prs: [pr(9, "OPEN")] })];
+  const prompt = rankPrompt(material(rows, { slack: [{ where: "DM", who: "Dana", text: "what about acme-5?", at: null }] }), "2026-11-10", 120_000);
+  assert.ok(prompt.includes(`${codeOf("old", rows)} · Old spike on export · ACME-5 ACME-1 ACME-2 ACME-3\n`), prompt);
+  assert.equal(prompt.split("Old spike on export").length, 2, "in RESTING only, not in WORKSTREAMS too");
+  assert.ok(!rankPrompt(material([ws("moss")]), "2026-11-10", 120_000).includes("RESTING"), "no empty section");
+});
+
+test("ranking-reads-what-it-needs: codes are the same every run, never consecutive, and one wrong character names no workspace", () => {
+  const ids = Array.from({ length: 300 }, (_, i) => `wks_${i.toString(16).padStart(16, "0")}`);
+  const codes = rankCodes(ids), all = [...codes.values()];
+  assert.deepEqual([...rankCodes([...ids].reverse())], [...codes], "whatever order the rows come in");
+  assert.equal(new Set(all).size, 300);
+  for (const c of all) assert.match(c, /^[b-df-hjkmnp-tv-xz][b-df-hjkmnp-tv-xz2-9]{3}$/);
+  let closest = 4;
+  for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) closest = Math.min(closest, [...all[i]].filter((c, k) => c !== all[j][k]).length);
+  assert.ok(closest >= 2, `two codes ${closest} apart`);
+  const rows = [ws("moss"), ws("export"), ws("old", { dormant: true, group: "quiet" })].map(rankWorkstream), code = rankCodes(rows.map(r => r.id)).get("moss")!;
+  const slip = code.slice(0, 3) + (code[3] === "b" ? "c" : "b");
+  assert.deepEqual(decodeReply([{ workspace: ` ${code.toUpperCase()} ` }, { workspace: slip }, { workspace: "export" }], rows), { items: [{ workspace: "moss" }], unknown: [slip, "export"], missing: ["export"] }, "resting ones aren't missing");
+});
+
+test("ranking-reads-what-it-needs: an unknown code is dropped and logged, and a reply of only unknown ones is asked again", async t => {
+  const lines: string[] = [];
+  const f = await fixture(t, { log: l => lines.push(l) });
+  const r = await f.ranker.run({ trigger: "manual" });
+  assert.deepEqual(r.dropped, ["ghost"]);
+  assert.ok(lines.some(l => /1 ranked item\(s\) with an unknown workspace code dropped, 0 workspace\(s\) left without a score/.test(l)), lines.join("\n"));
+  const g = await fixture(t, { reply: () => JSON.stringify({ priorities: [{ workspace: "zzzz", score: 50, reason: "Dana asked twice" }] }) });
+  const bad = await g.ranker.run({ trigger: "manual" });
+  assert.equal(bad.ok, false); assert.equal(g.calls.length, 2, "once more, then the run fails and the last ranking stays");
+});
+
+test("ranking-reads-what-it-needs: links come from the material, and a reason without a source is Paseo's", () => {
+  const review = (repo: string, number: number) => ({ repo, number, title: "x", url: `https://github.com/${repo}/pull/${number}`, author: null });
+  const inputs = material([ws("a"), ws("b"), ws("c"), ws("d"), ws("e")], { github: [review("acme/app", 7), review("acme/site", 7), review("acme/app", 45)] });
+  const item = (workspace: string, kind?: "linear" | "github", label = "") => ({ workspace, score: 50, reason: "Dana asked twice", sources: kind ? [{ kind, label }] : [] });
+  const { priorities } = toPriorities({ priorities: [item("a", "linear", "ACME-2468"), item("b", "github", "acme/app#7"), item("c", "github", "#7"), item("d", "github", "#45"), item("e")] } as Parameters<typeof toPriorities>[0], inputs, new Date(NOW).toISOString());
+  assert.deepEqual(priorities.map(p => p.sources[0]), [
+    { kind: "linear", label: "ACME-2468", url: "https://linear.app/x/issue/ACME-2468" }, { kind: "github", label: "acme/app#7", url: "https://github.com/acme/app/pull/7" },
+    { kind: "github", label: "#7" }, { kind: "github", label: "#45", url: "https://github.com/acme/app/pull/45" }, { kind: "paseo", label: "Paseo" }], "a bare number two repositories share links to neither");
+});
+
+test("a-ranking-says-which-part-changed: ranker.json names the parts that changed since the last ranking, never what is in them", async t => {
+  const row = (over: Partial<WorkstreamRow> = {}) => ws("moss", { title: "Fern moss sync", group: "running", prs: [pr(1, "OPEN", "pending"), pr(2, "OPEN")], ...over });
+  const f = await fixture(t, { rows: [row()], reply: () => JSON.stringify({ priorities: [{ workspace: "moss", score: 40, reason: "Dana asked twice" }] }) });
+  await f.ranker.run({ trigger: "manual" });
+  assert.deepEqual((await f.ranker.state()).changed, [], "the first ranking has nothing to compare with");
+  f.setRows([row({ group: "waiting", prs: [pr(1, "OPEN", "passed"), pr(2, "MERGED")] })]);
+  await f.ranker.run({ trigger: "schedule" });
+  const { changed } = await f.ranker.state();
+  assert.deepEqual(changed.map(c => [c.trigger, c.parts]), [["schedule", ["other groups", "open PRs", "checks", "merged and closed PRs"]]]);
+  await f.ranker.run({ trigger: "schedule" });
+  assert.equal((await f.ranker.state()).changed.length, 1, "a skipped ranking isn't one");
+  assert.ok(!(await readFile(join(f.dir, "ranker.json"), "utf8")).includes("Dana asked"), "no text");
+  // Every part the input hash covers has a name here, so a new input can't change a ranking unseen.
+  const base = material([row()]), other: [string, Partial<RankInputs>][] = [["linear", { linear: [] }], ["chat", { slack: [{ where: "DM", who: "Omar", text: "hi", at: null }] }], ["mail", { mail: [{ where: "mail", who: "Omar", text: "hi", at: null }] }], ["calendar", { calendar: [{ title: "Sync", start: "10:00", url: null }] }],
+    ["plan", { planning: { title: null, url: null, items: [{ level: "item", title: "Moss", keys: [] }] } }], ["reviews", { github: [{ repo: "acme/app", number: 3, title: "x", url: null, author: null }] }], ["other sources", { asks: [{ source: "acme-db", items: [] }] }]];
+  for (const [name, over] of other) { const a = rankParts(base), b = rankParts({ ...base, ...over }); assert.deepEqual(Object.keys(a).filter(k => a[k] !== b[k]), [name]); }
 });

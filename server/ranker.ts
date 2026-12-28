@@ -11,7 +11,7 @@ import { isBackground, type UsageTrigger } from "../shared/usage-record";
 import { NoSourceError, sourceDirectory, type SourceDirectory } from "./source-tools";
 import { chatJsonMessages, chatSearchArgs, parseEvents, parseMail, rangeArgs, type ChatQuery } from "../shared/brief-sources";
 import {
-  damped, emptyReasons, fillReasons, rankChatSince, RANK_READS, workspaceInputs, healthLine, inRankWindow, RANK_STRICT, REASON_SYSTEM, reasonInputs, reasonReplySchema, stableInputs, rankPrompt, rankReplySchema, RANK_SYSTEM, rankWorkstream, toPriorities,
+  damped, emptyReasons, fillReasons, rankChatSince, RANK_READS, decodeReply, rankParts, workspaceInputs, healthLine, inRankWindow, RANK_STRICT, REASON_SYSTEM, reasonInputs, reasonReplySchema, stableInputs, rankPrompt, rankReplySchema, RANK_SYSTEM, rankWorkstream, toPriorities,
   type NotStarted, type RankAsked, type RankEvent, type RankInputs, type RankIssue, type RankMessage, type RankPlanning, type RankReview, type RankSource, type SourceHealth,
 } from "../shared/ranker";
 import type { Priority } from "../shared/priorities";
@@ -238,6 +238,9 @@ export const rankerStateSchema = z.object({
   planning: z.object({ url: z.string(), at: z.string(), value: z.object({ title: z.string().nullable(), url: z.string().nullable(), items: z.array(z.object({ level: z.string(), title: z.string(), keys: z.array(z.string()) })) }) }).nullable(),
   /** The last plan read that failed or came back empty: the background waits PLAN_AGAIN_MS before it reads that link again. */
   planTried: z.object({ url: z.string(), at: z.string(), why: z.string() }).nullable().default(null),
+  /** What the last ranking read, one short hash a part, and which parts had changed at each ranking since (names only). */
+  parts: z.record(z.string(), z.string()).catch({}).default({}),
+  changed: z.array(z.object({ at: z.string(), trigger: z.string(), parts: z.array(z.string()) })).catch([]).default([]),
   /** Changes marked (`markDue`) that no ranking has taken in yet. */
   due: z.number().int().nonnegative().catch(0).default(0),
   /**
@@ -247,7 +250,9 @@ export const rankerStateSchema = z.object({
   calendar: z.object({ day: z.string(), at: z.string(), events: z.array(z.object({ title: z.string(), start: z.string().nullable(), end: z.string().nullable().optional(), url: z.string().nullable(), guests: z.number().nullable().optional() })) }).nullable().default(null),
 });
 export type RankerState = z.infer<typeof rankerStateSchema>;
-const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, planTried: null, due: 0, prev: {}, model: null, calendar: null };
+const EMPTY: RankerState = { version: 1, lastHash: null, lastRunAt: null, lastModelAt: null, day: null, runsToday: 0, health: {}, notStarted: [], last: null, slackSince: null, errors: {}, planning: null, planTried: null, due: 0, prev: {}, model: null, calendar: null, parts: {}, changed: [] };
+/** Rankings `changed` keeps: over a week of an hourly ranking's workdays. */
+const CHANGED_KEPT = 100;
 
 export type RankTrigger = "schedule" | "manual" | "overseer";
 export type RankResult = {
@@ -524,26 +529,35 @@ export class Ranker {
     let cost = r.costUsd, inTok = r.inputTokens ?? null, outTok = r.outputTokens ?? null, retried = false;
     // A reply that isn't usable JSON even after repair, or whose every item was bad, is asked once more
     // (ranker-reply-kept-item-by-item); a second failure fails the run.
-    const unusable = (x: typeof r) => x.ok ? x.value.priorities.length === 0 && (x.value.invalid ?? 0) > 0 : x.reason === "invalid-json" || x.reason === "invalid-shape";
+    const unusable = (x: typeof r) => x.ok ? !decodeReply(x.value.priorities, inputs.workstreams).items.length && x.value.priorities.length + (x.value.invalid ?? 0) > 0 : x.reason === "invalid-json" || x.reason === "invalid-shape";
     if (unusable(r)) {
       retried = true;
       const again = await ask("rank-retry");
       cost = add(cost, again.costUsd); inTok = add(inTok, again.inputTokens); outTok = add(outTok, again.outputTokens);
       r = again;
-      if (r.ok && unusable(r)) r = { ok: false, reason: "invalid-shape", error: "Every ranked item was missing its workspace or score.", costUsd: r.costUsd, durationMs: r.durationMs };
+      if (r.ok && unusable(r)) r = { ok: false, reason: "invalid-shape", error: "Every ranked item was missing its score or a workspace it was given.", costUsd: r.costUsd, durationMs: r.durationMs };
     }
     // Items dropped for a missing id or score: the rest stand; the count goes to the log.
     if (r.ok && r.value.invalid) (this.d.log ?? console.warn)(`[follow-up] ranker: dropped ${r.value.invalid} ranked item(s) without a workspace or score.`);
+    // The reply names workspaces by code (rankCodes): an unknown one is dropped, never read as another workspace.
+    let unknown: string[] = [];
+    if (r.ok) {
+      const d = decodeReply(r.value.priorities, inputs.workstreams);
+      unknown = d.unknown;
+      r = { ...r, value: { ...r.value, priorities: d.items } };
+      if (unknown.length || d.missing.length) (this.d.log ?? console.warn)(`[follow-up] ranker: ${unknown.length} ranked item(s) with an unknown workspace code dropped, ${d.missing.length} workspace(s) left without a score.`);
+    }
     // Reasons missing (Codex at low effort left most empty): one small follow-up for just those workspaces, with only
     // their material, asking only for reasons. The first reply's scores stand. Still empty after it: Paseo's own fact.
     const modelMs = this.now() - modelStart; const reasonsStart = this.now();
     const missing = r.ok ? emptyReasons(r.value, inputs) : [];
     if (r.ok && missing.length) {
       retried = true;
-      const again = await this.d.jobs.run({ name: "rank-reasons", trigger: usageTrigger, outside: true, prompt: rankPrompt(reasonInputs(inputs, missing), day, maxPromptChars, [], clock.timeZone), system: role.provider === "claude" ? REASON_SYSTEM : REASON_SYSTEM + RANK_STRICT.replace('"priorities"', '"reasons"'),
+      const reduced = reasonInputs(inputs, missing); // its own codes: its reply is read by them
+      const again = await this.d.jobs.run({ name: "rank-reasons", trigger: usageTrigger, outside: true, prompt: rankPrompt(reduced, day, maxPromptChars, [], clock.timeZone), system: role.provider === "claude" ? REASON_SYSTEM : REASON_SYSTEM + RANK_STRICT.replace('"priorities"', '"reasons"'),
         schema: reasonReplySchema, provider: role.provider, model: role.model ?? undefined, thinking: role.thinking, maxPromptChars, maxOutputChars: 20_000, timeoutMs: 120_000 });
       cost = add(cost, again.costUsd); inTok = add(inTok, again.inputTokens); outTok = add(outTok, again.outputTokens);
-      if (again.ok) r = { ...r, value: fillReasons(r.value, again.value) };
+      if (again.ok) r = { ...r, value: fillReasons(r.value, { reasons: decodeReply(again.value.reasons, reduced.workstreams).items }) };
     }
     const durationMs = this.now() - started;
     const timing = { inputsMs, modelMs, reasonsMs: retried ? this.now() - reasonsStart : 0 };
@@ -560,7 +574,7 @@ export class Ranker {
     }
     const at = new Date(this.now()).toISOString();
     const ranked = toPriorities(r.value, inputs, at);
-    const { notStarted, dropped } = ranked;
+    const { notStarted } = ranked, dropped = [...unknown, ...ranked.dropped];
     // Damping: a workspace whose own inputs didn't change moves at most STEADY_CAP from its last score.
     const fps = new Map(inputs.workstreams.map(w => [w.id, createHash("sha256").update(workspaceInputs(w, inputs)).digest("hex").slice(0, 16)]));
     const priorities = damped(ranked.priorities, new Map(Object.entries(s.prev)), fps);
@@ -568,7 +582,9 @@ export class Ranker {
     // The ranker's own job: stored directly (set_priorities without the confirm step), replacing its last ranking.
     if (!dryRun && priorities.length) await this.d.priorities.write(priorities, true);
     const titled = this.titled(priorities, inputs);
-    await save({ lastHash: hash, lastModelAt: at, runsToday: runsToday + 1, notStarted, prev, model: { provider: role.provider, costUsd: cost }, last: last({ ok: true, top: titled[0]?.title ?? null, ...usage }) });
+    const parts = Object.fromEntries(Object.entries(rankParts(inputs)).map(([k, v]) => [k, createHash("sha256").update(v).digest("hex").slice(0, 12)]));
+    const moved = Object.keys(s.parts).length ? [{ at, trigger, parts: Object.keys(parts).filter(k => parts[k] !== s.parts[k]) }] : [];
+    await save({ parts, changed: [...s.changed, ...moved].slice(-CHANGED_KEPT), lastHash: hash, lastModelAt: at, runsToday: runsToday + 1, notStarted, prev, model: { provider: role.provider, costUsd: cost }, last: last({ ok: true, top: titled[0]?.title ?? null, ...usage }) });
     return base({ ok: true, priorities: titled, notStarted, health, healthLine: healthLine(health), costUsd: cost, durationMs, dropped });
   }
 

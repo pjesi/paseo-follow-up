@@ -1,12 +1,13 @@
 import { clipText } from "./clip-text";
 import { z } from "zod";
-import { PRIORITY_SOURCES, priorityNote, prioritySourceSchema, type Priority } from "./priorities";
+import { PRIORITY_SOURCES, priorityNote, prioritySourceSchema, type Priority, type PrioritySourceKind } from "./priorities";
 import type { WorkstreamRow } from "./overseer";
 import { SCALE, truncated } from "./scale";
 import { zoned, type Clock } from "./linear-queue";
 import type { RankCompassNote } from "./compass";
 import { refOf, prRef, fullRefOf, prKeyOf } from "./forge";
 import { lazySchema } from "./lazy-schema";
+import { linearKeysIn } from "./about";
 
 /**
  * The ranker (1.4.0-beta.0, slice 3): one bounded model job that orders Tom's workstreams by what matters today and
@@ -95,11 +96,12 @@ export function stableInputs(inputs: RankInputs): string {
 export const RANK_STRICT = `\nCheck before replying: every object in "priorities" has a "reason" of at least three words. An empty reason, "", "-" or "n/a" is invalid. Reply with the JSON only.`;
 
 export const RANK_SYSTEM = `You rank a developer's workstreams (Paseo workspaces) by what matters most today. Reply with one JSON object only, no prose or code fence:
-{"priorities":[{"workspace":"<workspace id>","score":0-100,"reason":"<one line, at most 60 characters, never empty>","sources":[{"kind":"linear|slack|github|planning|calendar|mail|compass|other|paseo","label":"<short>","url":"<only a url given in the material>"}]}]}
+{"priorities":[{"workspace":"<workspace code>","score":0-100,"reason":"<one line, at most 60 characters, never empty>","sources":[{"kind":"linear|slack|github|planning|calendar|mail|compass|other","label":"<short>"}]}]}
 Rules:
-- Rank only workspace ids from WORKSTREAMS. Give every non-resting workstream a score; leave resting ones out unless an input names them.
+- "workspace" is the row's code, copied exactly. Give every row of WORKSTREAMS a score. Leave the rows of RESTING out unless an input is about one.
+- A source's label is the issue key for linear ("ACME-2468") and repo#number for github, else a short name.
 - The reason is the concrete fact, at most 60 characters, fact first: "ACME-2468 · Urgent · due today", "This week's checkout milestone", "Dana asked twice, demo tomorrow", "Review requested by Avi". Never start it with the source's name ("Slack:", "Plan:", "Linear:"): the list shows the source beside it. Never "important" or "high priority" alone.
-- Every ranked workstream has a non-empty reason. When no outside input (Linear, Slack, GitHub, plan) names it, the reason is its strongest Paseo fact (its open ask, PR state or checks, "agent stopped") with sources [{"kind":"paseo","label":"Paseo"}]. Never filler like "no outside signal".
+- Every ranked workstream has a non-empty reason. When no outside input (Linear, Slack, GitHub, plan) names it, the reason is its strongest Paseo fact (its open ask, PR state or checks, "agent stopped") and "sources" is left out. Never filler like "no outside signal".
 - Direct asks to the developer weigh at least as much as this week's plan milestones: a Slack DM or mention waiting on them, a GitHub review requested from them, a workstream waiting on their decision (group needs with an open ask). Never rank a plan item above a direct ask of similar urgency; a direct ask from a person with a deadline ranks above any plan item.
 - Stability: PREVIOUS RANKING lists each workstream's last score. Keep a workstream within 10 points of it unless something about that workstream changed (a new Slack line, issue state, review request, PR or ask). Don't reshuffle what didn't change.
 - Spread the scores: a clear outside signal (urgent or due Linear issue, a person asking in Slack, a review request, this week's plan) scores above one without. A workstream waiting on the developer (group needs) with a real ask scores higher than the same work without one.
@@ -108,35 +110,83 @@ Rules:
 - COMPASS, when present, is what the people the developer chose said about their priorities, as notes (source · role · strength · until · what · workspace · who · quote). A priorities or self note: high with an until within two workdays ranks with an Urgent Linear issue, normal with a High issue or a review request, low with a plan item. A customer note ranks one level lower unless it has a date; a deadlines note lends its date to the work it names. A red PR the developer must repair today still outranks a note, unless the note's until is today. The reason quotes the fact, not the source ("Dana's client call Tue"), with sources [{"kind":"compass","label":"<the note's source>"}]. Notes that disagree are all facts: weigh each, never pick a person.
 - Use only facts in the material. Never invent a key, a person, a date or a url.`;
 
+// No vowels, no 0/1/l/o: a code never spells a word or reads two ways.
+const CODE_FIRST = "bcdfghjkmnpqrstvwxz", CODE_REST = `${CODE_FIRST}2456789`;
+/**
+ * The short code the prompt and the reply name each workspace by (ranking-reads-what-it-needs). Not a row number: two
+ * codes always differ in at least two places, so a slip of the model's names no workspace, which `decodeReply` drops
+ * and counts, never the next one. Made from the id, so the same workspaces get the same codes in every run.
+ */
+export function rankCodes(ids: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>(); const used: string[] = [];
+  for (const id of [...new Set(ids)].sort()) for (let salt = 0; ; salt++) {
+    let h = 2166136261;
+    for (const c of `${salt}|${id}`) h = Math.imul(h ^ c.codePointAt(0)!, 16777619) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0; h = (h ^ (h >>> 13)) >>> 0;
+    let code = CODE_FIRST[h % CODE_FIRST.length]; h = Math.floor(h / CODE_FIRST.length);
+    for (let i = 0; i < 3; i++) { code += CODE_REST[h % CODE_REST.length]; h = Math.floor(h / CODE_REST.length); }
+    if (used.some(u => [...u].filter((c, i) => c !== code[i]).length < 2)) continue;
+    used.push(code); out.set(id, code); break;
+  }
+  return out;
+}
+/** A reply's codes back to workspace ids. An unknown code's item is dropped; `missing` are the live rows it left out. */
+export function decodeReply<T extends { workspace: string }>(items: readonly T[], workstreams: readonly RankWorkstream[]): { items: T[]; unknown: string[]; missing: string[] } {
+  const ids = new Map([...rankCodes(workstreams.map(w => w.id))].map(([id, code]) => [code, id]));
+  const known: T[] = [], unknown: string[] = [];
+  for (const i of items) { const id = ids.get(i.workspace.trim().toLowerCase()); if (id) known.push({ ...i, workspace: id }); else unknown.push(i.workspace); }
+  const got = new Set(known.map(i => i.workspace));
+  return { items: known, unknown, missing: workstreams.filter(w => !w.dormant && !got.has(w.id)).map(w => w.id) };
+}
+
+const PR_DONE = /^\S+ (merged|closed)\b/;
+/** A row's PRs as the prompt lists them: the open ones, and only how many are merged or closed. */
+function prCell(prs: readonly string[]): string {
+  const done = { merged: 0, closed: 0 };
+  for (const p of prs) { const m = PR_DONE.exec(p); if (m) done[m[1] as "merged" | "closed"]++; }
+  return [...prs.filter(p => !PR_DONE.test(p)), ...(["merged", "closed"] as const).filter(k => done[k]).map(k => `${done[k]} ${k}`)].join(", ") || "-";
+}
+/** The most issue keys a resting row lists that nothing else in the material names. */
+const RESTING_KEYS = 3;
+/** A resting workspace's one short line: its code, title and keys, so a message about it can still be matched to it. */
+function restingLine(w: RankWorkstream, code: string, named: ReadonlySet<string>): string {
+  const refs = [...new Set([...w.keys.filter(k => named.has(k.toUpperCase())), ...w.keys.slice(0, RESTING_KEYS)])];
+  return [code, clip(w.title, 80), refs.join(" ") || "-"].join(" · ");
+}
+
 /** The material for one run, bounded: each list is cut to its limit before the prompt is built, never after. */
-export function rankPrompt(inputs: RankInputs, today: string, maxChars: number, previous: readonly { id: string; score: number }[] = [], timeZone = "UTC"): string {
+export function rankPrompt(inputs: RankInputs, today: string, maxChars: number, previous: readonly { id: string; score: number }[] = [], timeZone = "UTC", codes: ReadonlyMap<string, string> = rankCodes(inputs.workstreams.map(w => w.id))): string {
   const L = RANK_LIMITS;
+  const rows = inputs.workstreams.slice(0, L.workstreams), resting = rows.filter(w => w.dormant);
+  // What the outside inputs say, for the keys a resting row must show.
+  const named = new Set(resting.length ? linearKeysIn([inputs.linear.map(i => i.key), inputs.slack.map(m => m.text), (inputs.planning?.items ?? []).flatMap(i => [i.title, ...i.keys]), inputs.github.map(r => r.title), (inputs.mail ?? []).map(m => m.text), (inputs.calendar ?? []).map(e => e.title), (inputs.compass ?? []).flatMap(n => [n.what, n.quote]), (inputs.asks ?? []).flatMap(a => a.items.flatMap(i => [i.title, i.why]))].flat(), { anyCase: true }).map(k => k.toUpperCase()) : []);
   const sections: [string, string[]][] = [
-    ["WORKSTREAMS (id · title · group · branch · PRs · keys · open ask)", inputs.workstreams.slice(0, L.workstreams).map(w =>
-      [w.id, w.title, w.dormant ? "resting" : w.group, w.branch ?? "-", w.prs.join(", ") || "-", w.keys.join(" ") || "-", w.ask ?? "-"].join(" · "))],
-    ["LINEAR (the developer's queue: key · priority · status · due · project / milestone · title · url · change since the last workday)", inputs.linear.slice(0, L.issues).map(i =>
-      [i.key, i.priority ?? "-", i.status ?? "-", i.due ?? "-", [i.project, i.milestone].filter(Boolean).join(" / ") || "-", clip(i.title, L.titleChars), i.url ?? "-", i.change || "-"].join(" · "))],
+    ["WORKSTREAMS (code · title · group · branch · PRs: the open ones, then how many are merged or closed · keys · open ask)", rows.filter(w => !w.dormant).map(w =>
+      [codes.get(w.id), w.title, w.group, w.branch ?? "-", prCell(w.prs), w.keys.join(" ") || "-", w.ask ?? "-"].join(" · "))],
+    ...(resting.length ? [["RESTING (nothing is happening in these: code · title · keys)", resting.map(w => restingLine(w, codes.get(w.id)!, named))] as [string, string[]]] : []),
+    ["LINEAR (the developer's queue: key · priority · status · due · project / milestone · title · change since the last workday)", inputs.linear.slice(0, L.issues).map(i =>
+      [i.key, i.priority ?? "-", i.status ?? "-", i.due ?? "-", [i.project, i.milestone].filter(Boolean).join(" / ") || "-", clip(i.title, L.titleChars), i.change || "-"].join(" · "))],
     [`SLACK (DMs and mentions, last ${inputs.chatHours ?? 48} h: where · who · text · when)`, inputs.slack.slice(0, L.messages).map(m => [m.where, m.who ?? "-", clip(m.text, L.textChars), m.at ?? "-"].join(" · "))],
-    ["GITHUB (review requested from the developer: repo#number · title · author · url)", inputs.github.slice(0, L.reviews).map(r => [fullRefOf(r.repo, r.number), clip(r.title, L.titleChars), r.author ?? "-", r.url ?? "-"].join(" · "))],
+    ["GITHUB (review requested from the developer: repo#number · title · author)", inputs.github.slice(0, L.reviews).map(r => [fullRefOf(r.repo, r.number), clip(r.title, L.titleChars), r.author ?? "-"].join(" · "))],
     ["PLAN (the CPO's weekly plan: level · title · keys)", (inputs.planning?.items ?? []).slice(0, L.planItems).map(i => [i.level, clip(i.title, L.titleChars), i.keys.join(" ") || "-"].join(" · "))],
-    ...(inputs.calendar?.length ? [["CALENDAR (the developer's meetings today: start · title · url)", inputs.calendar.slice(0, L.events).map(e => [e.start ?? "-", clip(e.title, L.titleChars), e.url ?? "-"].join(" · "))] as [string, string[]]] : []),
+    ...(inputs.calendar?.length ? [["CALENDAR (the developer's meetings today: start · title)", inputs.calendar.slice(0, L.events).map(e => [e.start ?? "-", clip(e.title, L.titleChars)].join(" · "))] as [string, string[]]] : []),
     ...(inputs.mail?.length ? [["MAIL (unread mail to the developer: who · subject · when)", inputs.mail.slice(0, L.messages).map(m => [m.who ?? "-", clip(m.text, L.textChars), m.at ?? "-"].join(" · "))] as [string, string[]]] : []),
-    ...(inputs.compass?.length ? [["COMPASS (notes from the developer's chosen sources: source · role · strength · until · what · workspace · who · quote)", inputs.compass.slice(0, 20).map(n => [n.source, n.role, n.strength, n.until ?? "-", clip(n.what, L.titleChars), n.workspace ?? "unplaced", n.by, clip(n.quote, 160)].join(" · "))] as [string, string[]]] : []),
-    ...(inputs.asks?.length ? [["OTHER SOURCES (asked this morning: source · title · why · due · url)", inputs.asks.flatMap(a => a.items.map(i => [a.source, clip(i.title, L.titleChars), clip(i.why, L.textChars), i.due ?? "-", i.url ?? "-"].join(" · "))).slice(0, L.asked)] as [string, string[]]] : []),
-    ...(previous.length ? [["PREVIOUS RANKING (id · score)", previous.filter(p => inputs.workstreams.some(w => w.id === p.id)).map(p => `${p.id} · ${p.score}`)] as [string, string[]]] : []),
+    ...(inputs.compass?.length ? [["COMPASS (notes from the developer's chosen sources: source · role · strength · until · what · workspace · who · quote)", inputs.compass.slice(0, 20).map(n => [n.source, n.role, n.strength, n.until ?? "-", clip(n.what, L.titleChars), n.workspace ? codes.get(n.workspace) ?? "another" : "unplaced", n.by, clip(n.quote, 160)].join(" · "))] as [string, string[]]] : []),
+    ...(inputs.asks?.length ? [["OTHER SOURCES (asked this morning: source · title · why · due)", inputs.asks.flatMap(a => a.items.map(i => [a.source, clip(i.title, L.titleChars), clip(i.why, L.textChars), i.due ?? "-"].join(" · "))).slice(0, L.asked)] as [string, string[]]] : []),
+    ...(previous.length ? [["PREVIOUS RANKING (code · score)", previous.filter(p => inputs.workstreams.some(w => w.id === p.id)).map(p => `${codes.get(p.id)} · ${p.score}`)] as [string, string[]]] : []),
   ];
   const head = `Today is ${today} (${timeZone}).\n`;
   let body = sections.map(([title, lines]) => `${title}:\n${lines.length ? lines.join("\n") : "(none)"}`).join("\n\n");
   // Still too long: drop resting workstreams first, then the tail of each list.
   if (head.length + body.length > maxChars) {
     const lean = { ...inputs, workstreams: inputs.workstreams.filter(w => !w.dormant), slack: inputs.slack.slice(0, 20), linear: inputs.linear.slice(0, 30), planning: inputs.planning && { ...inputs.planning, items: inputs.planning.items.slice(0, 30) } };
-    if (lean.workstreams.length < inputs.workstreams.length || lean.slack.length < inputs.slack.length || lean.linear.length < inputs.linear.length) return rankPrompt(lean, today, maxChars, previous, timeZone);
+    if (lean.workstreams.length < inputs.workstreams.length || lean.slack.length < inputs.slack.length || lean.linear.length < inputs.linear.length) return rankPrompt(lean, today, maxChars, previous, timeZone, codes); // the codes the reply is read by
     body = body.slice(0, Math.max(0, maxChars - head.length - 1));
   }
   return head + body;
 }
 
-const sourceOut = lazySchema(() => z.object({ kind: z.enum(PRIORITY_SOURCES), label: z.string().trim().min(1).max(60), url: z.string().url().max(2000).optional().catch(undefined) }));
+const sourceOut = lazySchema(() => z.object({ kind: z.enum(PRIORITY_SOURCES), label: z.string().trim().min(1).max(60) }));
 /**
  * One ranked workspace. The required fields are the id and a score: a number, or a number written as text, held to
  * 0-100. Everything else is lenient (a bad reason reads as empty and gets the reasons retry; bad sources are dropped).
@@ -167,11 +217,12 @@ export function emptyReasons(reply: RankReply, inputs: RankInputs): string[] {
 }
 const meaningful = (reason: string) => { const r = reason.replace(SOURCE_PREFIX, "").trim(); return r.length >= 3 && !/^(-+|n\/?a|none|tbd|\.+)$/i.test(r); };
 export const REASON_SYSTEM = `You write the one-line reason for workstreams that were already ranked. Reply with one JSON object only, no prose or code fence:
-{"reasons":[{"workspace":"<workspace id>","reason":"<one line, at most 60 characters, never empty>","sources":[{"kind":"linear|slack|github|planning|calendar|mail|compass|other|paseo","label":"<short>","url":"<only a url given in the material>"}]}]}
+{"reasons":[{"workspace":"<workspace code>","reason":"<one line, at most 60 characters, never empty>","sources":[{"kind":"linear|slack|github|planning|calendar|mail|compass|other","label":"<short>"}]}]}
 Rules:
-- One entry for every workspace id in WORKSTREAMS, and no others.
+- One entry for every row in WORKSTREAMS, and no others; "workspace" is the row's code, copied exactly.
+- A source's label is the issue key for linear and repo#number for github, else a short name.
 - The reason is the concrete fact, fact first: "ACME-2468 · Urgent · due today", "Dana asked twice, demo tomorrow", "Review requested by Avi". Never start it with the source's name.
-- When no outside input names it, use its strongest Paseo fact (its open ask, PR state or checks, "agent stopped") with sources [{"kind":"paseo","label":"Paseo"}].
+- When no outside input names it, use its strongest Paseo fact (its open ask, PR state or checks, "agent stopped") and leave "sources" out.
 - Use only facts in the material. An empty reason is invalid.`;
 export const reasonReplySchema = lazySchema(() => z.object({
   // Kept item by item too: an entry without a workspace id is dropped, the rest stand.
@@ -216,13 +267,28 @@ export function paseoReason(w: RankWorkstream): string {
 const SOURCE_PREFIX = /^(slack|plan|planning|linear|github|paseo)\s*[:\u00b7-]\s*/i;
 export type NotStarted = { key: string; title: string; url: string | null; reason: string };
 
+/** A source's link, from the issue or PR its label names. The prompt has no urls, so a reply can't bring one. */
+function sourceLinks(inputs: RankInputs): (s: { kind: PrioritySourceKind; label: string }) => { url?: string } {
+  const issues = new Map(inputs.linear.map(i => [i.key.toUpperCase(), i.url]));
+  return s => {
+    let url: string | null | undefined = null;
+    if (s.kind === "linear") url = linearKeysIn([s.label]).map(k => issues.get(k.toUpperCase())).find(Boolean);
+    else if (s.kind === "github") {
+      const label = s.label.toLowerCase(), is = (r: RankReview, ref: string) => label === ref.toLowerCase();
+      const full = inputs.github.filter(r => is(r, fullRefOf(r.repo, r.number))), short = inputs.github.filter(r => is(r, refOf(r.repo, r.number)));
+      url = (full[0] ?? (short.length === 1 ? short[0] : null))?.url; // a bare number two repositories share names neither
+    }
+    return url ? { url } : {};
+  };
+}
+
 /**
  * The reply as priorities Home can show: known workspace ids only, one per workspace (the first), reasons cut to one
- * line, urls only when the material had them. Blocking asks need no floor: Home lists Needs you first whatever the score.
+ * line, links from the material, Paseo as the source when the reply names none. Blocking asks need no floor: Home lists Needs you first whatever the score.
  */
 export function toPriorities(reply: RankReply, inputs: RankInputs, at: string): { priorities: Priority[]; notStarted: NotStarted[]; dropped: string[] } {
   const by = new Map(inputs.workstreams.map(w => [w.id, w]));
-  const urls = new Set<string>([...inputs.linear.map(i => i.url), ...inputs.github.map(r => r.url), inputs.planning?.url ?? null].filter((u): u is string => !!u));
+  const link = sourceLinks(inputs);
   const seen = new Set<string>(); const dropped: string[] = [];
   const priorities: Priority[] = [];
   for (const p of reply.priorities) {
@@ -230,11 +296,11 @@ export function toPriorities(reply: RankReply, inputs: RankInputs, at: string): 
     if (!w) { dropped.push(p.workspace); continue; }
     if (seen.has(w.id)) continue;
     seen.add(w.id);
-    const sources = p.sources.map(s => ({ kind: s.kind, label: clip(s.label, 60), ...(s.url && urls.has(s.url) ? { url: s.url } : {}) })).filter(s => prioritySourceSchema.safeParse(s).success);
+    const sources = p.sources.map(s => ({ kind: s.kind, label: clip(s.label, 60), ...link(s) })).filter(s => prioritySourceSchema.safeParse(s).success);
     const given = clip(p.reason.split(/\r?\n/)[0].replace(SOURCE_PREFIX, ""), 140);
     // Every ranked row has a reason: the model's, or (after the retry still failed) the workspace's own fact.
     const reason = meaningful(given) ? given : paseoReason(w);
-    priorities.push({ workspaceId: w.id, score: Math.round(Math.min(100, p.score)), reason, sources: reason === given ? sources : [{ kind: "paseo", label: "Paseo" }], at, by: "ranker", ...(w.row ? { row: w.row } : {}) });
+    priorities.push({ workspaceId: w.id, score: Math.round(Math.min(100, p.score)), reason, sources: reason === given && sources.length ? sources : [{ kind: "paseo", label: "Paseo" }], at, by: "ranker", ...(w.row ? { row: w.row } : {}) });
   }
   priorities.sort((a, b) => b.score - a.score || a.workspaceId.localeCompare(b.workspaceId));
   return { priorities, notStarted: notStartedFrom(inputs), dropped };
@@ -288,6 +354,26 @@ export function rankFooter(input: { rankedAt: string | null; now: number; rank: 
 }
 
 // ---------- stability ----------
+
+/**
+ * What one ranking read, part by part, so two rankings can be compared by name: ranker.json keeps which parts changed,
+ * never what is in them. It decides nothing.
+ */
+export function rankParts(inputs: RankInputs): Record<string, string> {
+  const live = inputs.workstreams.filter(w => !w.dormant).sort((a, b) => a.id.localeCompare(b.id));
+  const of = (f: (w: RankWorkstream) => unknown) => JSON.stringify(live.map(w => [w.id, f(w)]));
+  const done = (p: string) => PR_DONE.test(p), sorted = (x: unknown[]) => JSON.stringify(x.map(i => JSON.stringify(i)).sort());
+  return {
+    "workspaces": JSON.stringify(live.map(w => w.id)), "resting workspaces": sorted(inputs.workstreams.filter(w => w.dormant).map(w => [w.id, w.title, w.keys])),
+    "titles": of(w => w.title), "branches": of(w => w.branch), "keys": of(w => w.keys), "asks": of(w => w.ask),
+    "needs you": of(w => w.group === "needs"), "other groups": of(w => w.group === "needs" ? null : w.group),
+    "open PRs": of(w => w.prs.filter(p => !done(p)).map(p => p.split(" checks ")[0])), "checks": of(w => w.prs.filter(p => !done(p)).map(p => p.split(" checks ")[1] ?? null)),
+    "merged and closed PRs": of(w => w.prs.filter(done).map(p => p.split(" checks ")[0])),
+    "linear": sorted(inputs.linear.map(({ url: _url, ...i }) => i)), "chat": sorted(inputs.slack.map(m => [m.where, m.who, m.text])), "reviews": sorted(inputs.github.map(r => [r.repo, r.number, r.title])),
+    "plan": JSON.stringify(inputs.planning?.items ?? null), "calendar": sorted((inputs.calendar ?? []).map(e => [e.start, e.title])), "mail": sorted((inputs.mail ?? []).map(m => [m.who, m.text])),
+    "notes": JSON.stringify(inputs.compass ?? []), "other sources": JSON.stringify(inputs.asks ?? []),
+  };
+}
 
 /** Most a workspace's score may move in one run when nothing about it changed. */
 export const STEADY_CAP = 10;
