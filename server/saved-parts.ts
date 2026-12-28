@@ -7,7 +7,7 @@ import { runnableRole } from "../shared/job-rows";
 import { landedSettings, mergeLandedSettings, type LandedSettingsFile } from "../shared/landed-closes";
 import { changedValues, type Changed } from "../shared/plan-change";
 import { repoKey } from "../shared/reviewers";
-import { applyChange, workflowFor, type PrWorkflowConfig, type PrWorkflowView, type SetPrWorkflowInput } from "../shared/workflows";
+import { applyChange, findWorkflow, sameSettings, workflowById, workflowFor, type PrWorkflowConfig, type PrWorkflowView, type SetPrWorkflowInput } from "../shared/workflows";
 import { FULL_TRUST_MODES } from "./trust-bypass";
 
 /**
@@ -67,12 +67,19 @@ export const actionAfter = <T extends AgentOf<DispatchAction>>(prior: AgentOf<Di
 const ownAgent = <T extends object>(agent: T): T | null => Object.keys(agent).length ? agent : null;
 type AgentOf<A extends DispatchAction> = { [K in "agent" | "name"]: A[K] };
 
+/** A workflow of that name with these very settings is there: making it again would only add a second one. */
+function madeAlready(config: PrWorkflowConfig, { name, from: ref, ...patch }: NonNullable<SetPrWorkflowInput["define"]>): boolean {
+  // The name `defineWorkflow` gives one without.
+  const from = ref ? findWorkflow(config, ref) : workflowById(config, config.rule.other), there = from && findWorkflow(config, name ?? `${from.name} copy`);
+  return !!there && !!from && sameSettings(there, { ...from, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) });
+}
 /** A repository's deploy check and merge queue after an agent's change. Another kind of queue starts without the old one's labels. */
-export function workflowInput(config: Pick<PrWorkflowConfig, "repos">, input: SetPrWorkflowInput): SetPrWorkflowInput {
+export function workflowInput(config: PrWorkflowConfig, input: SetPrWorkflowInput): SetPrWorkflowInput {
   const { deploy, mergeQueue } = input, saved = input.repo ? config.repos[repoKey(input.repo)] : undefined;
   const parsed = mergeQueue ? mergeQueueSettingSchema.safeParse(whole({ ...saved?.mergeQueue?.kind === mergeQueue.kind ? saved.mergeQueue : {}, ...mergeQueue })) : null;
   if (parsed?.error) throw new Error(`With the rest of the merge queue as it is saved, this can't be: ${parsed.error.issues.map(i => i.message).join(" ")}`);
-  return { ...input, ...(deploy ? { deploy: whole({ ...saved?.deploy, ...deploy }) } : {}),
+  const { define, ...rest } = input;
+  return { ...rest, ...(define && !madeAlready(config, define) ? { define } : {}), ...(deploy ? { deploy: whole({ ...saved?.deploy, ...deploy }) } : {}),
     ...(parsed ? { mergeQueue: parsed.data } : {}) };
 }
 /**

@@ -190,6 +190,24 @@ test("a workflow picked for a repository is a change where the rule picks the sa
   assert.match(String(ON_A_CARD.set_pr_workflow!.say({ change: set }, {}, works(own))), /nothing left to do/); assert.match(String(ON_A_CARD.set_pr_workflow!.say({ change: back }, {}, works(rule))), /nothing left to do/);
 });
 
+test("a workflow picked in the same call as a setting it has already stays picked, on the card and in the save", () => {
+  const call = { repo: "acme/app", workflow: "Team", mergeMethod: "squash" as const }, logins = ["dana"], card = ON_A_CARD.set_pr_workflow!;
+  assert.equal(said("set_pr_workflow", { change: call }, {}, works(flows())).label, 'Keep acme/app on the workflow "Team", whatever the rule says');
+  const pressed = flows(), confirmed = flows(); saveWorkflow(pressed, { ...call, ...card.carries!(call, works(flows())) } as never, logins); saveWorkflow(confirmed, call as never, logins, true);
+  for (const c of [pressed, confirmed]) assert.equal(c.repos["acme/app"]?.workflow, "team");
+  // Without a pick in the call, a setting equal to the rule's follows the rule, as before.
+  const back = flows({}, { "acme/app": { workflow: "solo" } }); saveWorkflow(back, { repo: "acme/app", review: "team", reviewComments: "fix", mergeMethod: "squash" } as never, logins, true);
+  assert.equal(back.repos["acme/app"]?.workflow, undefined);
+});
+
+test("a workflow that is there already isn't made again, by a press or by an agent's confirm", () => {
+  const logins = ["dana"], card = ON_A_CARD.set_pr_workflow!, there = () => { const c = flows(); c.workflows.push(flow("fast", "Fast", { review: "none" }) as never); return c; };
+  const call = { define: { name: "Fast", review: "none" as const }, edit: { workflow: "Fast", name: "Crew" } };
+  const pressed = there(), confirmed = there(); saveWorkflow(pressed, { ...call, ...card.carries!(call, works(there())) } as never, logins); saveWorkflow(confirmed, call as never, logins, true);
+  assert.deepEqual([pressed, confirmed].map(c => c.workflows.map(w => w.name)), [["Team", "Solo", "Crew"], ["Team", "Solo", "Crew"]]);
+  const alone = there(); saveWorkflow(alone, { define: call.define } as never, logins, true); assert.deepEqual(alone, there());
+});
+
 test("the save itself refuses when a workflow isn't what the card showed any more", async () => {
   const pick = { repo: "acme/app", workflow: "Solo" }, card = ON_A_CARD.set_pr_workflow!, logins = ["dana"], shown = card.carries!(pick, works(flows()));
   assert.equal(typeof shown.shown, "string");

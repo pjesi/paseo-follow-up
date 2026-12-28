@@ -3,7 +3,7 @@ import { andList } from "../shared/dispatch";
 import { PR_WORKFLOW_LABELS } from "../shared/pr-workflow";
 import { repoKey } from "../shared/reviewers";
 import { workflowInput } from "./saved-parts";
-import { applyChange, findWorkflow, sameSettings, workflowById, workflowFor, type PrWorkflowConfig, type SetPrWorkflowInput, type Workflow, type WorkflowSettings } from "../shared/workflows";
+import { applyChange, findWorkflow, workflowById, workflowFor, type PrWorkflowConfig, type SetPrWorkflowInput, type Workflow, type WorkflowSettings } from "../shared/workflows";
 
 /**
  * What a change of how pull requests ship does, in words, for a press on the Assistant's card (a-press-runs-any-plan,
@@ -38,14 +38,8 @@ export type WorkflowWords = { label: string; detail: string; exact: unknown; sta
 /** What is still to do of a change, with the saved parts it doesn't name: what the card says, and what its press saves. */
 function leftOf(change: SetPrWorkflowInput, config: PrWorkflowConfig): SetPrWorkflowInput {
   const given = { ...workflowInput(config, change) };
-  // Taken away, or made with these very settings: it is so already.
+  // Taken away: it is so already.
   if (given.delete && !findWorkflow(config, given.delete.workflow)) delete given.delete;
-  if (given.define) {
-    // The name `defineWorkflow` gives one without.
-    const from = given.define.from ? findWorkflow(config, given.define.from) : workflowById(config, config.rule.other), there = from && findWorkflow(config, given.define.name ?? `${from.name} copy`);
-    const { name: _n, from: _f, ...patch } = given.define;
-    if (there && from && sameSettings(there, { ...from, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) })) delete given.define;
-  }
   return given;
 }
 /** The words, null when it is all that way already, or why it can't be done. */
