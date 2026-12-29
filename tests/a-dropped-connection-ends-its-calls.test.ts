@@ -63,6 +63,7 @@ for (const [kind, cut] of [["workspace", "workspace.create.request"], ["agent", 
     const record = async () => (await s.records())[0]!;
     await until(async () => (await record()).step === "Waiting for Paseo", "it waits for Paseo instead of hanging", 10_000);
     assert.equal((await record()).leftBehind, null);
+    await s.settle(); // The step is saved before the run ends, and a start that still runs is not started again.
     clock.now += RETRY_MS.at(-1)! + 1; await s.retryDue(); await s.settle();
     const r = await record();
     assert.equal(r.state, "created", r.error ?? ""); assert.deepEqual([...f.workspaces.keys()], [r.workspaceId]); assert.deepEqual([...f.agents.keys()], [r.agentId]);
