@@ -59,7 +59,7 @@ export function redactAll(text: string, secrets: readonly (string | null | undef
 }
 
 /** `scopes`: what the token may do, from the answer's x-oauth-scopes header (null when Slack didn't say). */
-export type SlackAuth = { team: string; team_id: string; user_id: string; bot_id?: string; scopes?: string[] | null };
+export type SlackAuth = { /** The workspace's address. */ url?: string; team: string; team_id: string; user_id: string; bot_id?: string; scopes?: string[] | null };
 export type SlackPosted = { channel: string; ts: string };
 export type SlackBlock = Record<string, unknown>;
 export type PostArgs = { channel: string; text: string; /** False: `text` (the notification) is read as it is, without markup. */ mrkdwn?: false; thread_ts?: string; blocks?: SlackBlock[]; unfurl_links?: boolean; unfurl_media?: boolean; /** The same for every try of one message. Slack takes no such thing; the Slack plugin does, once the app is there. */ key?: string };
@@ -78,11 +78,14 @@ export type SlackApi = {
   history(args: { channel: string; oldest: string }, signal?: AbortSignal): Promise<SlackHistoryMessage[]>;
   /** A thread's messages after `oldest` (its first message comes along whatever its age), oldest first. */
   replies(args: { channel: string; ts: string; oldest: string }, signal?: AbortSignal): Promise<SlackHistoryMessage[]>;
-  /** A message's address, or null when what Slack says isn't one. */
-  permalink(args: { channel: string; message_ts: string }, signal?: AbortSignal): Promise<string | null>;
 };
 /** An address of a message in Slack, fit for a line of text; null for anything else. */
 export const slackLink = (link: unknown): string | null => typeof link === "string" && link.length <= 500 && /^https:\/\/[\w.-]+\/archives\/[A-Z0-9]+\/p\d+(?:\?[\w=&.-]*)?$/.test(link) ? link : null;
+/** The workspace's own address, as auth.test says it. */
+export const slackHome = (url: unknown): string | null => typeof url === "string" && url.length <= 200 && /^https:\/\/[\w.-]+\/$/.test(url) ? url : null;
+/** A message's address as Slack writes it, built from the workspace's: nobody waits for Slack to say it. */
+export const addressOf = (home: string | null | undefined, dm: string, ts: string, thread: string | null): string | null =>
+  home ? slackLink(`${home}archives/${dm}/p${ts.replace(".", "")}${thread && thread !== ts ? `?thread_ts=${thread}&cid=${dm}` : ""}`) : null;
 /** Pages of 200: more than a day of one chat. */
 const PAGES = 50;
 
@@ -131,7 +134,6 @@ export function slackApi({ token, base = SLACK_API, fetch = globalThis.fetch, ti
   return {
     history: (args, signal) => pages("conversations.history", args, signal),
     replies: (args, signal) => pages("conversations.replies", args, signal),
-    permalink: async (args, signal) => slackLink((await call<{ permalink?: unknown }>("chat.getPermalink", args, signal, undefined, true)).permalink),
     authTest: async signal => {
       let scopes: string[] | null = null;
       const auth = await call<SlackAuth>("auth.test", {}, signal, h => { scopes = h.get("x-oauth-scopes")?.split(",").map(s => s.trim()).filter(Boolean) ?? null; });

@@ -68,7 +68,7 @@ test("slack moved: without the Slack plugin nothing changes: no call to it, no h
   await r.inbound.reply("on it", "k1", { kind: "assistant" });
   r.fake.disconnect(); await until(() => r.fake.sockets.length === 2, "connected again"); await r.up();
   assert.deepEqual(r.asked, [], "the plugin is never asked");
-  assert.deepEqual([...new Set(r.fake.calls.map(c => c.method))].sort(), ["apps.connections.open", "auth.test", "chat.getPermalink", "chat.postMessage"], "a message's address is asked with or without it (docs/channels.md#slack-text)");
+  assert.deepEqual([...new Set(r.fake.calls.map(c => c.method))].sort(), ["apps.connections.open", "auth.test", "chat.postMessage"]);
   assert.equal("key" in r.fake.posts()[0]!.body, false, "Slack gets the same post as before");
   assert.equal(existsSync(r.record), false);
   assert.deepEqual((await readdir(r.directory)).sort(), ["app-token", "bot-token", "inbound.json", "inbox.json", "line.json"]);

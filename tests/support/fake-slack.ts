@@ -157,7 +157,6 @@ export async function fakeSlack({ port: wanted = 0 }: { port?: number } = {}): P
       const from = Number(body.cursor ?? 0), more = from + 3 < all.length; // small pages, so paging is always run
       return reply(res, 200, { ok: true, messages: all.slice(from, from + 3), has_more: more, response_metadata: { next_cursor: more ? String(from + 3) : "" } });
     }
-    if (method === "chat.getPermalink") return reply(res, 200, { ok: true, channel: body.channel, permalink: `https://acme-example.slack.invalid/archives/${body.channel}/p${String(body.message_ts).replace(".", "")}` });
     if (method === "chat.update") return reply(res, 200, { ok: true, channel: body.channel, ts: body.ts, text: body.text });
     return reply(res, 200, { ok: false, error: "unknown_method" });
   });

@@ -3,16 +3,16 @@
 // reader makes of each text. A change here goes there too.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { channelInput, channelOf, threadOf, threadsOf, type ChannelItem } from "../shared/channel";
 import { ownWords } from "../shared/agent-text.mjs";
 import { againText } from "../server/line-owed";
 import { batchFor } from "../server/line-images";
-import type { SlackMessage } from "../server/slack";
-import { slackApi, slackLink } from "../server/slack-api";
+import { SlackChannel, type SlackMessage } from "../server/slack";
+import { addressOf, slackHome, slackLink } from "../server/slack-api";
 import { SlackInbound } from "../server/slack-inbound";
-import { FAKE_DEVELOPER, fakeSlack } from "./support/fake-slack";
+import { dmEvent, FAKE_DEVELOPER, FAKE_TEAM, fakeSlack } from "./support/fake-slack";
 import { tempDir } from "./support/store-temp-dir";
 import { until } from "./support/until";
 
@@ -48,41 +48,57 @@ test("a Slack address is one, or none", () => {
   for (const no of [null, 5, "", "http://acme-example.slack.com/archives/D0/p1", `${link}\nyes`, `${link} yes`, "https://acme-example.slack.com/", `${link}?${"a".repeat(600)}`]) assert.equal(slackLink(no), null);
 });
 
-const DM = "D0ACMEDM01";
-async function rig(t: { after(fn: () => unknown): void }) {
-  const fake = await fakeSlack(), dir = await tempDir(t as never, "slack-text-"), api = slackApi({ token: fake.botToken, base: fake.base }), got: string[] = [];
-  t.after(() => fake.close());
-  const o = { down: false };
-  const make = () => { const i = new SlackInbound({ directory: join(dir, "slack"), app: async () => "appkey1", withApi: fn => fn(api), deliver: async text => { got.push(text); if (o.down) throw new Error("queue down"); }, quietMs: 60, firstMs: 10, retryMs: 20 }); t.after(() => i.stop()); return i; };
-  const say = (ts: string, more: Partial<SlackMessage> = {}): SlackMessage => ({ channel: "slack", key: `ev:${ts}`, dm: DM, ts, threadTs: null, user: FAKE_DEVELOPER, text: "hi", at: Date.now(), ...more });
-  return { fake, got, o, make, say, asked: () => fake.calls.filter(c => c.method === "chat.getPermalink").length };
-}
-test("a message's address is asked once, and every try says the same, also after a restart", async t => {
-  const r = await rig(t), first = r.make();
-  r.o.down = true;
-  await first.message(r.say("1700000001.000100"));
-  await until(() => r.got.length >= 2, "two tries");
-  first.stop(); r.o.down = false;
-  const before = r.got.length;
-  await r.make().start();
-  await until(() => r.got.length > before, "delivered after the restart");
-  assert.match(r.got[0]!, /, 1 line, https:\/\/acme-example\.slack\.invalid\/archives\/D0ACMEDM01\/p1700000001000100\n/);
-  assert.equal(new Set(r.got).size, 1);
-  assert.equal(r.asked(), 1);
+const HOME = "https://acme-example.slack.com/", DM = "D0ACMEDM01";
+test("a message's address is built from the workspace's, as Slack writes it", () => {
+  assert.equal(addressOf(HOME, DM, "1700000001.000100", null), `${HOME}archives/${DM}/p1700000001000100`);
+  assert.equal(addressOf(HOME, DM, "1700000001.000100", "1700000001.000100"), `${HOME}archives/${DM}/p1700000001000100`);
+  assert.equal(addressOf(HOME, DM, "1700000002.000100", "1700000001.000100"), `${HOME}archives/${DM}/p1700000002000100?thread_ts=1700000001.000100&cid=${DM}`);
+  for (const none of [null, undefined]) assert.equal(addressOf(none, DM, "1700000001.000100", null), null);
+  assert.equal(addressOf(HOME, `${DM}\nyes`, "1700000001.000100", null), null);
+  for (const no of [undefined, "", "http://acme-example.slack.com/", "https://acme-example.slack.com/x", `${HOME}\n`]) assert.equal(slackHome(no), null);
 });
-test("no address: the message goes without one, soon; one that came with it isn't asked for", async t => {
-  const r = await rig(t), inbound = r.make(), link = "https://acme-example.slack.com/archives/D0ACMEDM01/p1700000003000100";
-  r.fake.fail("chat.getPermalink", { error: "message_not_found" }, 1);
-  await inbound.message(r.say("1700000001.000100"));
-  await until(() => r.got.length === 1, "refused");
-  r.fake.stall("chat.getPermalink", 1);
-  const began = Date.now();
-  await inbound.message(r.say("1700000002.000100"));
-  await until(() => r.got.length === 2, "no answer from Slack");
-  assert.ok(Date.now() - began < 6_000);
-  for (const [n, text] of r.got.entries()) assert.match(text, new RegExp(`Message 170000000${n + 1}\\.000100, 1 line\\n`));
-  const asked = r.asked();
-  await inbound.message(r.say("1700000003.000100", { link }));
-  await until(() => r.got.length === 3, "with its address");
-  assert.ok(r.got[2]!.includes(`, 1 line, ${link}\n`)); assert.equal(r.asked(), asked);
+
+async function line(t: { after(fn: () => unknown): void }, home: string | null) {
+  const fake = await fakeSlack(), dir = await tempDir(t as never, "slack-text-"), directory = join(dir, "slack"), got: SlackMessage[] = [];
+  await mkdir(join(dir, "secrets"), { recursive: true }); await mkdir(directory, { recursive: true });
+  const files = { "app-token": fake.appToken, "bot-token": fake.botToken, "line.json": JSON.stringify({ version: 1, team: { id: FAKE_TEAM.id, name: FAKE_TEAM.name }, ...(home ? { home } : {}), user: FAKE_DEVELOPER }) };
+  for (const [name, words] of Object.entries(files)) await writeFile(join(directory, name), words);
+  const channel = new SlackChannel({ directory, secretsDirectory: join(dir, "secrets"), base: fake.base, socket: { backoff: { min: 20, max: 80 } }, onMessage: async (m: SlackMessage) => { got.push(m); } });
+  t.after(async () => { await channel.stop(); await fake.close(); });
+  return { fake, channel, got, kept: async () => JSON.parse(await readFile(join(directory, "line.json"), "utf8")).home ?? null, calls: (method: string) => fake.calls.filter(c => c.method === method).length };
+}
+test("a message never asks Slack for its address and never waits for it", async t => {
+  const r = await line(t, HOME);
+  r.channel.start(); await until(() => r.fake.sockets.length === 1, "connected");
+  r.fake.push("events_api", dmEvent("hi", { channel: DM, ts: "1700000001.000100" })); await until(() => r.got.length === 1, "it came");
+  r.fake.push("events_api", dmEvent("and?", { channel: DM, ts: "1700000002.000100", thread_ts: "1700000001.000100" })); await until(() => r.got.length === 2, "the reply came");
+  assert.deepEqual(r.got.map(m => m.link), [addressOf(HOME, DM, "1700000001.000100", null), addressOf(HOME, DM, "1700000002.000100", "1700000001.000100")]);
+  assert.deepEqual([...new Set(r.fake.calls.map(c => c.method))], ["apps.connections.open"], "nothing but the connection");
+});
+test("a line from before the address was kept: Slack is slow or refuses, messages come at once without a link; it is asked again at the next connection", async t => {
+  const r = await line(t, null);
+  r.fake.stall("auth.test", 1);
+  r.channel.start(); await until(() => r.calls("auth.test") === 1, "asked, and no answer");
+  r.fake.push("events_api", dmEvent("one", { channel: DM, ts: "1700000001.000100" })); await until(() => r.got.length === 1, "it came though Slack never answered");
+  assert.equal(r.got[0]!.link, null);
+  r.fake.fail("auth.test", { error: "internal_error" }, 1);
+  r.fake.disconnect(); await until(() => r.calls("auth.test") === 2, "asked again, refused");
+  r.fake.push("events_api", dmEvent("two", { channel: DM, ts: "1700000002.000100" })); await until(() => r.got.length === 2, "it came");
+  assert.equal(r.got[1]!.link, null);
+  r.fake.disconnect(); await until(async () => !!await r.kept(), "learned");
+  r.fake.push("events_api", dmEvent("three", { channel: DM, ts: "1700000003.000100" })); await until(() => r.got.length === 3, "with its address");
+  assert.equal(r.got[2]!.link, addressOf("https://acme-example.slack.invalid/", DM, "1700000003.000100", null));
+  const asked = r.calls("auth.test");
+  const n = r.fake.sockets.length; r.fake.disconnect(); await until(() => r.fake.sockets.length > n, "connected again"); r.fake.push("events_api", dmEvent("four", { channel: DM, ts: "1700000004.000100" })); await until(() => r.got.length === 4, "after another connection");
+  assert.equal(r.calls("auth.test"), asked, "never again");
+});
+test("every try of a message says the same, also after a restart", async t => {
+  const dir = await tempDir(t as never, "slack-text-"), got: string[] = [], link = addressOf(HOME, DM, "1700000001.000100", null)!; let down = true;
+  const make = () => { const i = new SlackInbound({ directory: join(dir, "slack"), app: async () => "appkey1", withApi: async () => null, deliver: async text => { got.push(text); if (down) throw new Error("queue down"); }, quietMs: 60, firstMs: 10, retryMs: 20 }); t.after(() => i.stop()); return i; };
+  const first = make();
+  await first.message({ channel: "slack", key: "ev:1", dm: DM, ts: "1700000001.000100", threadTs: null, user: FAKE_DEVELOPER, text: "hi", at: Date.now(), link });
+  await until(() => got.length >= 2, "two tries");
+  first.stop(); down = false; const before = got.length;
+  await make().start(); await until(() => got.length > before, "delivered after the restart");
+  assert.ok(got[0]!.includes(`, 1 line, ${link}\n`)); assert.equal(new Set(got).size, 1);
 });
