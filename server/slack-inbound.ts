@@ -61,6 +61,8 @@ export type SlackInboundOptions = {
    * the clip runs past `transcribeMs` (the download stops; the clip has failed by then).
    */
   transcribe?: (clip: SlackClip, signal: AbortSignal) => Promise<VoiceResult>;
+  /** Somebody draws a card from the text: the Slack plugin is on (docs/channels.md#slack-text). Absent or false: the text is as it always was. */
+  card?: () => Promise<boolean>;
   /** How long one clip may take end to end before it fails and batching goes on (TRANSCRIBE_MAX_MS). */
   transcribeMs?: number;
   write?: (path: string, text: string) => Promise<void>;
@@ -75,7 +77,7 @@ export type SlackInboundOptions = {
 type Target = { kind: "assistant" };
 const ASSISTANT: Target = { kind: "assistant" };
 /** `app` and `dm`: the conversation it came from, so a batch never mixes two apps' messages. */
-type Item = { target: Target; key: string; ts: string; root: string; text: string; at: number; thread?: ThreadContext; kind?: "text" | "voice"; seconds?: number; transcribing?: SlackClip; app?: string | null; dm?: string; forwards?: Forward[]; undelivered?: string[]; /** The message's address in Slack, when it is known. */ link?: string; /** Its images: still to fetch, then stored. */ fetching?: Picture[]; images?: LineImage[] };
+type Item = { target: Target; key: string; ts: string; root: string; text: string; at: number; thread?: ThreadContext; kind?: "text" | "voice"; seconds?: number; transcribing?: SlackClip; app?: string | null; dm?: string; forwards?: Forward[]; undelivered?: string[]; /** The message's address in Slack, when it is known. */ link?: string; /** Its text says where its words are. Kept, so every try says the same. */ card?: true; /** Its images: still to fetch, then stored. */ fetching?: Picture[]; images?: LineImage[] };
 /** A line to the developer that must not get lost: for this member, in this DM, on this app only. */
 type Note = { key: string; dm: string; root: string; text: string; member: string | null; app: string | null };
 type Batch = { key: string; target: Target; items: Item[] };
@@ -99,7 +101,10 @@ type State = {
   from?: string | null;
 };
 export type SlackReplyResult = { sent: boolean; ts: string | null; duplicate?: true; filtered?: true };
-export type SlackButton = { text: string; data: string };
+/** `primary`: the option the agent recommends, in Slack's own style for it. */
+export type SlackButton = { text: string; data: string; primary?: true };
+/** A decision's button: an option, or something it shows (server/telegram-decisions.ts `press`). */
+const DECIDES = /^q[as]:/;
 
 export const QUIET_MS = 30_000;
 export const FIRST_MS = 3_000;
@@ -140,7 +145,7 @@ export function splitText(text: string, max = SECTION_MAX): string[] {
 
 /**
  * A message's blocks: its whole text as sections of at most 3000 characters (never cut off), then its buttons in rows
- * of 25 (each label at most 75 characters), so every option stays pressable; each decision's start a row of their own.
+ * of 25 (each label at most 75 characters), so every option stays pressable; each decision's start a row of their own, and so do the ones that show something.
  * Within Slack's 50 blocks. `plain`: the
  * text as plain text, so copying it gives every character back (an-ask-carries-its-text).
  */
@@ -149,7 +154,7 @@ export function messageBlocks(text: string, buttons: readonly SlackButton[] = []
   const asks = (b: SlackButton) => b.data.slice(0, b.data.lastIndexOf(":"));
   for (let i = 0, end = 0; i < buttons.length; i = end) {
     while (end < buttons.length && end < i + ROW_MAX && asks(buttons[end]!) === asks(buttons[i]!)) end++;
-    rows.push({ type: "actions", elements: buttons.slice(i, end).map((b, j) => ({ type: "button", action_id: `follow-up-${i + j}`, text: { type: "plain_text", text: b.text.slice(0, 75) }, value: b.data.slice(0, 2000) })) });
+    rows.push({ type: "actions", elements: buttons.slice(i, end).map((b, j) => ({ type: "button", action_id: `follow-up-${i + j}`, text: { type: "plain_text", text: b.text.slice(0, 75) }, value: b.data.slice(0, 2000), ...(b.primary ? { style: "primary" } : {}) })) });
   }
   const sections = splitText(text).slice(0, BLOCKS_MAX - rows.length).map((t): SlackBlock => ({ type: "section", text: plain ? { type: "plain_text", text: t, emoji: false } : { type: "mrkdwn", text: t } }));
   return [...sections, ...rows];
@@ -259,7 +264,8 @@ export class SlackInbound {
       if (missing) this.note(s, m.key, m.dm, root, missing);
       if (!text && !clip && !forwards.length && !pictures.length) { await this.save(); return { kind: "nothing" as const }; }
       const thread = this.replyTo(s, root, m.threadTs ? null : text || forwards[0]?.text || "");
-      const item = { ts: m.ts, root, at: m.at, target: ASSISTANT, thread, app: s.app ?? null, dm: m.dm, ...(m.link ? { link: m.link } : {}) };
+      const card = await this.o.card?.().catch(() => false) ?? false;
+      const item = { ts: m.ts, root, at: m.at, target: ASSISTANT, thread, app: s.app ?? null, dm: m.dm, ...(m.link ? { link: m.link } : {}), ...(card ? { card: true as const } : {}) };
       const extra = undelivered.length ? { undelivered } : {};
       const words = !!text || forwards.length > 0 || pictures.length > 0;
       if (words) for (const [i, p] of parts.entries()) s.items.push({ ...item, key: p.key, text: i ? "" : text, ...(p.forwards.length ? { forwards: p.forwards } : {}), ...(p.fetching ? { fetching: p.fetching } : {}), ...(i ? {} : extra) });
@@ -320,11 +326,11 @@ export class SlackInbound {
       if (s.seen.includes(p.key) && !resumed) return false;
       if (resumed) { this.running.add(p.key); return true; }
       s.seen = [...s.seen, p.key].slice(-SEEN_KEPT);
-      if (this.o.decide && p.value.startsWith("qa:")) this.begin(s, p.key);
+      if (this.o.decide && DECIDES.test(p.value)) this.begin(s, p.key);
       await this.save();
       return true;
     });
-    if (!fresh || !this.o.decide || !p.value.startsWith("qa:")) return;
+    if (!fresh || !this.o.decide || !DECIDES.test(p.value)) return;
     await this.once(p.key, async () => {
       const say = await this.o.decide!.press(p.dm, p.value);
       // Slack shows no toast for a press: a refusal ("Already answered.") goes in the decision's thread.
@@ -624,7 +630,7 @@ export class SlackInbound {
       const images = batch.items.flatMap(i => inOrder(i.images));
       if (!(await this.read()).delivered.includes(batch.key)) {
         try {
-          const done = await this.o.deliver(channelInput({ channel: "slack", name: "", items: batch.items.map(i => ({ kind: i.kind ?? "text", text: i.text, at: i.at, ...(i.seconds !== undefined ? { seconds: i.seconds } : {}), ...imageNames(i), ...(i.undelivered ? { undelivered: i.undelivered } : {}), ...(i.thread ? { thread: i.thread } : {}), ts: i.ts, link: i.link ?? null })) }), batch.key, images.map(({ forward: _, ...ref }) => ref));
+          const done = await this.o.deliver(channelInput({ channel: "slack", name: "", items: batch.items.map(i => ({ kind: i.kind ?? "text", text: i.text, at: i.at, ...(i.seconds !== undefined ? { seconds: i.seconds } : {}), ...imageNames(i), ...(i.undelivered ? { undelivered: i.undelivered } : {}), ...(i.thread ? { thread: i.thread } : {}), ...(i.card ? { ts: i.ts, link: i.link ?? null } : {}) })) }), batch.key, images.map(({ forward: _, ...ref }) => ref));
           noImages = done?.noImages ?? null;
         } catch (error) {
           this.o.log?.(`slack: delivering a batch failed: ${String((error as Error)?.message ?? error)}`);

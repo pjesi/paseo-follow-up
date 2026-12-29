@@ -58,12 +58,12 @@ test("a message's address is built from the workspace's, as Slack writes it", ()
   for (const no of [undefined, "", "http://acme-example.slack.com/", "https://acme-example.slack.com/x", `${HOME}\n`]) assert.equal(slackHome(no), null);
 });
 
-async function line(t: { after(fn: () => unknown): void }, home: string | null) {
+async function line(t: { after(fn: () => unknown): void }, home: string | null, on = true) {
   const fake = await fakeSlack(), dir = await tempDir(t as never, "slack-text-"), directory = join(dir, "slack"), got: SlackMessage[] = [];
   await mkdir(join(dir, "secrets"), { recursive: true }); await mkdir(directory, { recursive: true });
   const files = { "app-token": fake.appToken, "bot-token": fake.botToken, "line.json": JSON.stringify({ version: 1, team: { id: FAKE_TEAM.id, name: FAKE_TEAM.name }, ...(home ? { home } : {}), user: FAKE_DEVELOPER }) };
   for (const [name, words] of Object.entries(files)) await writeFile(join(directory, name), words);
-  const channel = new SlackChannel({ directory, secretsDirectory: join(dir, "secrets"), base: fake.base, socket: { backoff: { min: 20, max: 80 } }, onMessage: async (m: SlackMessage) => { got.push(m); } });
+  const channel = new SlackChannel({ directory, secretsDirectory: join(dir, "secrets"), base: fake.base, socket: { backoff: { min: 20, max: 80 } }, onMessage: async (m: SlackMessage) => { got.push(m); }, card: async () => on });
   t.after(async () => { await channel.stop(); await fake.close(); });
   return { fake, channel, got, kept: async () => JSON.parse(await readFile(join(directory, "line.json"), "utf8")).home ?? null, calls: (method: string) => fake.calls.filter(c => c.method === method).length };
 }
@@ -92,9 +92,21 @@ test("a line from before the address was kept: Slack is slow or refuses, message
   const n = r.fake.sockets.length; r.fake.disconnect(); await until(() => r.fake.sockets.length > n, "connected again"); r.fake.push("events_api", dmEvent("four", { channel: DM, ts: "1700000004.000100" })); await until(() => r.got.length === 4, "after another connection");
   assert.equal(r.calls("auth.test"), asked, "never again");
 });
+test("without the Slack plugin nothing changes: Slack isn't asked for the address, and the Assistant reads what it always read", async t => {
+  const r = await line(t, null, false);
+  r.channel.start(); await until(() => r.fake.sockets.length === 1, "connected");
+  r.fake.push("events_api", dmEvent("hi", { channel: DM, ts: "1700000001.000100" })); await until(() => r.got.length === 1, "it came");
+  assert.deepEqual([...new Set(r.fake.calls.map(c => c.method))], ["apps.connections.open"]);
+  for (const card of [undefined, async () => false, async () => { throw new Error("the list can't be read"); }]) {
+    const dir = await tempDir(t as never, "slack-text-"), got: string[] = [];
+    const inbound = new SlackInbound({ directory: join(dir, "slack"), app: async () => "appkey1", withApi: async () => null, deliver: async text => { got.push(text); }, card, quietMs: 20, firstMs: 10, retryMs: 20 }); t.after(() => inbound.stop());
+    await inbound.message({ channel: "slack", key: "ev:1", dm: DM, ts: "1700000001.000100", threadTs: null, user: FAKE_DEVELOPER, text: "hi", at: Date.now(), link: addressOf(HOME, DM, "1700000001.000100", null) });
+    await until(() => got.length === 1, "delivered"); assert.match(got[0]!, /\n\n\[thread\] Slack thread 1700000001\.000100\n\nhi\n\n/);
+  }
+});
 test("every try of a message says the same, also after a restart", async t => {
   const dir = await tempDir(t as never, "slack-text-"), got: string[] = [], link = addressOf(HOME, DM, "1700000001.000100", null)!; let down = true;
-  const make = () => { const i = new SlackInbound({ directory: join(dir, "slack"), app: async () => "appkey1", withApi: async () => null, deliver: async text => { got.push(text); if (down) throw new Error("queue down"); }, quietMs: 60, firstMs: 10, retryMs: 20 }); t.after(() => i.stop()); return i; };
+  const make = () => { const i = new SlackInbound({ directory: join(dir, "slack"), card: async () => down, app: async () => "appkey1", withApi: async () => null, deliver: async text => { got.push(text); if (down) throw new Error("queue down"); }, quietMs: 60, firstMs: 10, retryMs: 20 }); t.after(() => i.stop()); return i; };
   const first = make();
   await first.message({ channel: "slack", key: "ev:1", dm: DM, ts: "1700000001.000100", threadTs: null, user: FAKE_DEVELOPER, text: "hi", at: Date.now(), link });
   await until(() => got.length >= 2, "two tries");
