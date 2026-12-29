@@ -42,7 +42,7 @@ export const SETTING_SCOPE = {
     sidebar_rows: "yours",
     enable_inbox: "yours", enable_inbox_pr_closed: "yours", enable_brief_nudge: "yours", enable_overseer: "yours", enable_ranker: "yours",
     enable_trust_bypass: "yours", home_sort: "yours", view_choices: "yours", sidebar_sort: "yours", home_active: "yours", sidebar_active: "yours",
-    notices_seen: "yours", home_view: "yours", home_detail_fraction: "yours", catch_up_rail_fraction: "yours", prs_pane_fraction: "yours", view_index_fraction: "yours", search_shortcut: "yours",
+    notices_seen: "yours", home_view: "yours", home_detail_fraction: "yours", catch_up_rail_fraction: "yours", prs_pane_fraction: "yours", review_pane_fraction: "yours", view_index_fraction: "yours", search_shortcut: "yours",
     new_shortcut: "yours", enable_new_sidebar_row: "yours", enable_catch_up_sidebar_row: "yours", enable_dispatch: "yours",
     enable_compass: "yours", enable_prs: "yours", enable_prs_sidebar_row: "yours", enable_issues: "yours", issue_triage: "yours", enable_slack: "machine", prs_files_view: "yours", open_workspace_on: "yours",
     header_button_opens: "yours", enable_dock_beside_chat: "yours", enable_cards: "yours", enable_chat_questions: "yours",
@@ -68,7 +68,7 @@ export const SETTING_SCOPE = {
   /** `reviewers.json` (shared/reviewers.ts). */
   reviewers: { version: "record", repos: "project", defaults: "yours", migratedAt: "record" },
   /** `dispatch.json` (shared/dispatch.ts): Dispatch's actions and rules; the records are data. */
-  dispatch: { version: "record", actions: "yours", rules: "project", bases: "project", noTeam: "yours", lastProjectId: "machine", records: "record", refused: "record" },
+  dispatch: { version: "record", actions: "yours", asIs: "yours", rules: "project", bases: "project", noTeam: "yours", lastProjectId: "machine", records: "record", refused: "record" },
   /** `updates.json` (server/updates.ts): the mode and channel follow the developer; each host installs on its own. */
   updates: { mode: "yours", channel: "yours", enable_whats_new: "yours", dismissed: "record", ready: "record", notes: "record", provenance: "record" },
   /** Settings of the jobs that run with the Assistant (invariant 478): saved to its host from any screen. */

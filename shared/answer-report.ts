@@ -7,12 +7,16 @@ import { clipText } from "./clip-text";
 import { answerThere, noticeHead, type RelayOrigin } from "./relay";
 
 export type AnswerEvent =
-  | { kind: "answered"; answer: string }
+  /** `late`: it came after the request had settled, so it corrects what the Assistant was told before, if anything. */
+  | { kind: "answered"; answer: string; late?: true }
   /** It answered in its own chat, and that couldn't be read. */
   | { kind: "unread" }
   | { kind: "failed"; why: string | null }
-  | { kind: "slow"; minutes: number };
+  /** `ended`: its turn was cut short and nothing runs there now, so no answer is coming by itself. */
+  | { kind: "slow"; minutes: number; ended?: "stopped" | "failed" };
 
+/** Leads a corrected answer, also where it goes to the developer without the Assistant (shared/straight.ts reads it as part of the answer). */
+export const CORRECTION = "Correction: this is the answer to this question. It replaces the one before.";
 const oneLine = (text: string, max: number) => clipText(text.replace(/\s+/g, " ").trim(), max);
 
 /**
@@ -26,15 +30,17 @@ export function answerReport(r: { ask: string; name: string; agentId: string | n
   const parts = (what: string, next: string) => [noticeHead("answer", r.origin), asked, what, "", next].join("\n");
   switch (r.event.kind) {
     case "answered": return parts(
-      [`${agent} answered:`, ...r.event.answer.trim().split(LINES)].map(l => THREAD_MARK + l).join("\n"),
-      `Read it, then tell the developer what matters for what they asked, in your own words, ${there}. Don't paste it. If it's unclear or doesn't answer them, ask that agent again with send_to_agent (question: true) and tell them once you know.`);
+      [`${agent} answered:`, ...(r.event.late ? [CORRECTION] : []), ...r.event.answer.trim().split(LINES)].map(l => THREAD_MARK + l).join("\n"),
+      `${r.event.late ? "It takes the place of what you were told before. If that makes what you told them before wrong, say so. " : ""}Read it, then tell the developer what matters for what they asked, in your own words, ${there}. Don't paste it. If it's unclear or doesn't answer them, ask that agent again with send_to_agent (question: true) and tell them once you know.`);
     case "unread": return parts(
       `${THREAD_MARK}${agent} answered only in its own chat, and Follow-up couldn't read it there.`,
       `Look with agent_digest, or ask it again with send_to_agent (question: true). Then tell the developer what matters ${there}.`);
     case "failed": return parts(
       `${THREAD_MARK}${agent} couldn't be asked${r.event.why ? `: ${oneLine(r.event.why, 300)}` : "."}`,
       `Answer from what you can see or ask another agent. If nobody can tell, say so to the developer ${there}, in one line.`);
-    case "slow": return parts(
+    case "slow": return r.event.ended ? parts(
+      `${THREAD_MARK}${agent} hasn't answered, ${r.event.minutes} minutes after it got the question, and isn't working on it now: ${r.event.ended === "failed" ? "its turn failed" : "its turn was stopped"}.`,
+      `Look with agent_digest at where it ended, then tell the developer ${there}, in one line, that no answer comes until it runs again. Ask it again with send_to_agent (question: true) only if they want that.`) : parts(
       `${THREAD_MARK}${agent} hasn't answered yet, ${r.event.minutes} minutes after it got the question.`,
       `Look with agent_digest at what it's doing, then tell the developer ${there}, in one line, where it stands. Don't ask it again: its answer comes to you when it's there.`);
   }
