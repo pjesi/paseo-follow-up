@@ -10,7 +10,7 @@ import { LineOwner, type Ownership } from "./line-owner";
 import type { PluginCallResult } from "./call-plugin/index";
 import { SLACK_PLUGIN, slackEditedSchema, slackFileSchema, slackPluginStatusSchema, slackSentSchema, type SlackDelivery, type SlackPluginStatus } from "../shared/slack-line";
 import { slackContent, type SlackContent } from "./slack-content";
-import { redactAll, SlackError, slackApi, worthRetry, SLACK_API, type SlackApi, type SlackAuth, type SlackHistoryMessage } from "./slack-api";
+import { redactAll, SlackError, slackApi, slackLink, worthRetry, SLACK_API, type SlackApi, type SlackAuth, type SlackHistoryMessage } from "./slack-api";
 import { UnreadableVoice } from "./slack-voice";
 import { collect, PictureRefused } from "./line-images";
 import { TRANSPORT_OFF, type SlackPaste, type SlackStatus } from "../shared/channel";
@@ -80,7 +80,7 @@ type Line = {
 const EMPTY: Line = { version: 1, team: null, bot: null, app: null, user: null, name: null, code: null, used: null, dropped: { count: 0, lastAt: null } };
 
 /** A DM from the developer, as the rest of Follow-up sees it. */
-export type SlackMessage = { channel: "slack"; key: string; dm: string; ts: string; threadTs: string | null; user: string; text: string; at: number; clip?: SlackClip | null } & Partial<Omit<SlackContent, "text">>;
+export type SlackMessage = { channel: "slack"; key: string; dm: string; ts: string; threadTs: string | null; user: string; text: string; at: number; clip?: SlackClip | null; /** Its address in Slack, when it came with it. */ link?: string | null } & Partial<Omit<SlackContent, "text">>;
 /** A voice clip attached to the developer's DM: where Slack serves it (with the bot token) and its declared size. */
 export type SlackClip = { id: string; url: string; size: number; mimetype: string; /** Someone else recorded it: its words are theirs, a forwarded message's. */ theirs?: true };
 /**
@@ -309,7 +309,7 @@ export class SlackChannel {
     }
     if (d.kind === "press") return { press: { channel: "slack", key: d.id, dm: d.dm, ts: d.ts, user, value: d.value } };
     const clip = d.clip?.sources[0] ? { id: d.clip.sources[0].at, url: d.clip.sources[0].at, size: d.clip.bytes, mimetype: d.clip.type, ...(d.clip.theirs ? { theirs: true as const } : {}) } : null;
-    return { message: { channel: "slack", key: `ts:${d.ts}`, dm: d.dm, ts: d.ts, threadTs: d.thread, user, text: d.text, at: d.at, forwards: d.forwards, undelivered: d.undelivered, cut: d.cut, pictures: d.pictures, clip } };
+    return { message: { channel: "slack", key: `ts:${d.ts}`, dm: d.dm, ts: d.ts, threadTs: d.thread, user, text: d.text, at: d.at, forwards: d.forwards, undelivered: d.undelivered, cut: d.cut, pictures: d.pictures, clip, link: slackLink(d.link) } };
   }
 
   /** The Web API as far as the Slack plugin does it: this line's messages, sent and rewritten there. */
@@ -332,7 +332,7 @@ export class SlackChannel {
         if (before) return this.api(before).update(a);
         throw no(r.refused);
       },
-      authTest: none, connectionsOpen: none, history: none, replies: none,
+      authTest: none, connectionsOpen: none, history: none, replies: none, permalink: async () => null, // it comes with the message
     };
   }
 

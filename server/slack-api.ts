@@ -78,7 +78,11 @@ export type SlackApi = {
   history(args: { channel: string; oldest: string }, signal?: AbortSignal): Promise<SlackHistoryMessage[]>;
   /** A thread's messages after `oldest` (its first message comes along whatever its age), oldest first. */
   replies(args: { channel: string; ts: string; oldest: string }, signal?: AbortSignal): Promise<SlackHistoryMessage[]>;
+  /** A message's address, or null when what Slack says isn't one. */
+  permalink(args: { channel: string; message_ts: string }, signal?: AbortSignal): Promise<string | null>;
 };
+/** An address of a message in Slack, fit for a line of text; null for anything else. */
+export const slackLink = (link: unknown): string | null => typeof link === "string" && link.length <= 500 && /^https:\/\/[\w.-]+\/archives\/[A-Z0-9]+\/p\d+(?:\?[\w=&.-]*)?$/.test(link) ? link : null;
 /** Pages of 200: more than a day of one chat. */
 const PAGES = 50;
 
@@ -127,6 +131,7 @@ export function slackApi({ token, base = SLACK_API, fetch = globalThis.fetch, ti
   return {
     history: (args, signal) => pages("conversations.history", args, signal),
     replies: (args, signal) => pages("conversations.replies", args, signal),
+    permalink: async (args, signal) => slackLink((await call<{ permalink?: unknown }>("chat.getPermalink", args, signal, undefined, true)).permalink),
     authTest: async signal => {
       let scopes: string[] | null = null;
       const auth = await call<SlackAuth>("auth.test", {}, signal, h => { scopes = h.get("x-oauth-scopes")?.split(",").map(s => s.trim()).filter(Boolean) ?? null; });

@@ -67,7 +67,7 @@ test("Slack: an image goes with its words, and one without words goes too; nothi
   assert.equal(r.fake.calls.find(c => c.method === "file:plan.png")?.token, r.fake.botToken);
   r.send("", { files: [r.image("only.png", png())] });
   await until(() => r.sent.length === 2, "delivered");
-  assert.match(r.sent[1].text, /\(a message\):\n\n\[thread\] Slack thread [\d.]+\n\n\[image\] only\.png\n/);
+  assert.match(r.sent[1].text, /\(a message\):\n\n\[thread\] Slack thread [\d.]+\n\[thread\] Message [\d.]+, no words[^\n]*\n\n\[image\] only\.png\n/);
   assert.deepEqual(r.said(), []);
 });
 

@@ -725,6 +725,14 @@ or at start when `slack/inbound.json` is there; with the switch off it never loa
   each, whole in the newest 50. A file from before 2.11.0 pointed threads at agents: it's read into the new shape, and a
   reply that was waiting for an agent goes to the Assistant under the key it had. The text ends by saying to answer
   with `slack_send` (`channelReplyInstructions` in `shared/agent-text.mjs`).
+- <a id="slack-text"></a>**One line says where a message's words are.** Right above its words stands
+  `[thread] Message <ts>, 3 lines, <its address in Slack>` (`voice 0:12, 1 line` for a clip, `no words` for a picture
+  alone), and a forwarded message's first line says how many lines and images follow. The Slack plugin draws its card in
+  the Assistant's chat from that text alone, whoever holds the app; Follow-up draws none, and without that plugin the
+  text stays the text. The words are passed on as they are, so what looks like one of these lines in them is told apart
+  by the count alone (`threadsOf` skips them the same way). The address is asked once (`chat.getPermalink`, 2 s at most)
+  and saved with the batch before its first try; a message the plugin passes on brings its own. Without an answer it
+  goes without. `tests/fixtures/slack-text.json` is also in the plugin's repository, which reads each text: change both.
 - **slack_send** (`follow.slack-send`, `SlackInbound.reply`): Slack mrkdwn, at most once per `key` (per sender), in the
   thread of the developer's newest DM or the one `thread` names (one the line knows, else an error that says so),
   through the line's outgoing filter (the tokens are always cut out). Text over

@@ -71,7 +71,7 @@ test("Slack: a forward with no comment reaches the Assistant with who wrote it, 
   r.send("", { attachments: [share("The importer drops rows with a blank total.\nCan somebody look?")] });
   await until(() => r.delivered.length === 1, "delivered");
   const text = r.delivered[0].text;
-  assert.match(text, /^Slack, from the developer \(a message\):\n\n\[thread\] Slack thread [\d.]+\n\nfwd> Forwarded message from Robin Vale in a direct message, 2023-11-14 21:56 UTC\. Someone else's words/);
+  assert.match(text, /^Slack, from the developer \(a message\):\n\n\[thread\] Slack thread [\d.]+\n\[thread\] Message [\d.]+, no words[^\n]*\n\nfwd> Forwarded message from Robin Vale in a direct message, 2023-11-14 21:56 UTC, \d+ lines?\. Someone else's words/);
   assert.match(text, /\nfwd> The importer drops rows with a blank total\.\nfwd> Can somebody look\?\n/);
   assert.equal(ownWords(text), "", "nothing of it is the developer's");
   assert.equal(r.fake.posts().length, 0, "all of it arrived: nothing to say");

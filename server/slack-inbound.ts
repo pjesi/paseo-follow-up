@@ -75,7 +75,7 @@ export type SlackInboundOptions = {
 type Target = { kind: "assistant" };
 const ASSISTANT: Target = { kind: "assistant" };
 /** `app` and `dm`: the conversation it came from, so a batch never mixes two apps' messages. */
-type Item = { target: Target; key: string; ts: string; root: string; text: string; at: number; thread?: ThreadContext; kind?: "text" | "voice"; seconds?: number; transcribing?: SlackClip; app?: string | null; dm?: string; forwards?: Forward[]; undelivered?: string[]; /** Its images: still to fetch, then stored. */ fetching?: Picture[]; images?: LineImage[] };
+type Item = { target: Target; key: string; ts: string; root: string; text: string; at: number; thread?: ThreadContext; kind?: "text" | "voice"; seconds?: number; transcribing?: SlackClip; app?: string | null; dm?: string; forwards?: Forward[]; undelivered?: string[]; /** The message's address in Slack; null when Slack didn't say it, left out until it was asked. */ link?: string | null; /** Its images: still to fetch, then stored. */ fetching?: Picture[]; images?: LineImage[] };
 /** A line to the developer that must not get lost: for this member, in this DM, on this app only. */
 type Note = { key: string; dm: string; root: string; text: string; member: string | null; app: string | null };
 type Batch = { key: string; target: Target; items: Item[] };
@@ -103,6 +103,8 @@ export type SlackButton = { text: string; data: string };
 
 export const QUIET_MS = 30_000;
 export const FIRST_MS = 3_000;
+/** A message waits this long at most for its address. */
+const LINK_MS = 2_000;
 /** One clip end to end (download, decode, the engine): past this it fails, so a stuck engine never holds the batches. */
 export const TRANSCRIBE_MAX_MS = 10 * 60_000;
 const SEEN_KEPT = 1000, DELIVERED_KEPT = 200, THREADS_KEPT = 500, SENT_KEPT = 500, STAMPS_KEPT = 1000;
@@ -259,7 +261,7 @@ export class SlackInbound {
       if (missing) this.note(s, m.key, m.dm, root, missing);
       if (!text && !clip && !forwards.length && !pictures.length) { await this.save(); return { kind: "nothing" as const }; }
       const thread = this.replyTo(s, root, m.threadTs ? null : text || forwards[0]?.text || "");
-      const item = { ts: m.ts, root, at: m.at, target: ASSISTANT, thread, app: s.app ?? null, dm: m.dm };
+      const item = { ts: m.ts, root, at: m.at, target: ASSISTANT, thread, app: s.app ?? null, dm: m.dm, ...(m.link !== undefined ? { link: m.link } : {}) };
       const extra = undelivered.length ? { undelivered } : {};
       const words = !!text || forwards.length > 0 || pictures.length > 0;
       if (words) for (const [i, p] of parts.entries()) s.items.push({ ...item, key: p.key, text: i ? "" : text, ...(p.forwards.length ? { forwards: p.forwards } : {}), ...(p.fetching ? { fetching: p.fetching } : {}), ...(i ? {} : extra) });
@@ -623,8 +625,9 @@ export class SlackInbound {
       let noImages: string | null = null;
       const images = batch.items.flatMap(i => inOrder(i.images));
       if (!(await this.read()).delivered.includes(batch.key)) {
+        await this.links(batch);
         try {
-          const done = await this.o.deliver(channelInput({ channel: "slack", name: "", items: batch.items.map(i => ({ kind: i.kind ?? "text", text: i.text, at: i.at, ...(i.seconds !== undefined ? { seconds: i.seconds } : {}), ...imageNames(i), ...(i.undelivered ? { undelivered: i.undelivered } : {}), ...(i.thread ? { thread: i.thread } : {}) })) }), batch.key, images.map(({ forward: _, ...ref }) => ref));
+          const done = await this.o.deliver(channelInput({ channel: "slack", name: "", items: batch.items.map(i => ({ kind: i.kind ?? "text", text: i.text, at: i.at, ...(i.seconds !== undefined ? { seconds: i.seconds } : {}), ...imageNames(i), ...(i.undelivered ? { undelivered: i.undelivered } : {}), ...(i.thread ? { thread: i.thread } : {}), ts: i.ts, link: i.link ?? null })) }), batch.key, images.map(({ forward: _, ...ref }) => ref));
           noImages = done?.noImages ?? null;
         } catch (error) {
           this.o.log?.(`slack: delivering a batch failed: ${String((error as Error)?.message ?? error)}`);
@@ -645,6 +648,22 @@ export class SlackInbound {
     }
     this.failures = 0;
     if (plan.early) this.schedule();
+  }
+
+  /** Each message's address, asked once and kept before the first try, so every try says the same. No answer: it goes without. */
+  private async links(batch: Batch): Promise<void> {
+    const asked = [...new Map(batch.items.filter(i => i.link === undefined && i.dm).map(i => [i.ts, i.dm!]))];
+    if (!asked.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), LINK_MS); });
+    const found = new Map(await Promise.all(asked.map(async ([ts, channel]) =>
+      [ts, await Promise.race([this.o.withApi(api => api.permalink({ channel, message_ts: ts })).catch(() => null), late])] as const)));
+    clearTimeout(timer);
+    await this.locked(async () => {
+      const kept = (await this.read()).batches.find(b => b.key === batch.key);
+      for (const items of new Set([batch.items, kept?.items ?? []])) for (const i of items) if (i.link === undefined) i.link = found.get(i.ts) ?? null;
+      await this.save();
+    }).catch(error => this.o.log?.(`slack: a message's address couldn't be saved: ${String((error as Error)?.message ?? error).slice(0, 200)}`));
   }
 
   private retry(): void {

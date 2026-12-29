@@ -45,7 +45,7 @@ test("slack inbound: a lone DM goes to the Assistant once, framed as a Slack mes
   await r.inbound.message(m);
   await until(() => r.delivered.length === 1, "the batch delivered");
   assert.match(r.delivered[0].text, /is the acme deploy green\?/);
-  assert.ok(r.delivered[0].text.includes(`\n\n[thread] Slack thread ${m.ts}\n\nis the acme`), "the thread by its id, its own words not said twice");
+  assert.ok(r.delivered[0].text.includes(`\n\n[thread] Slack thread ${m.ts}\n[thread] Message ${m.ts}, 1 line, https://acme-example.slack.invalid/archives/${DM}/p${m.ts.replace(".", "")}\n\nis the acme`), "the thread by its id, then the message and its address; its own words not said twice");
   assert.match(r.delivered[0].text, /slack_send/);
   assert.equal(r.delivered[0].key, `slack:appkey1:${DM}:${m.ts}-${m.ts}`);
   assert.deepEqual(await r.inbound.pending(), { items: 0, batches: 0 });
