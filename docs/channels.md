@@ -284,6 +284,10 @@ Your-questions request (`via: "assistant"`), and its message follows one contrac
   `shared/answer-report.ts`, key `answer:<id>`): where it was asked, their question, the workspace and agent, the
   answer, and how to answer there (`slack_send` with the thread, `telegram_send`, or its chat). It is told to read it,
   ask the agent again if it is unclear, and say what matters in its own words.
+- **The real answer always arrives.** A `context_reply` that comes after the request had settled (`late`: its chat was taken
+  for the answer, the ask failed, or the agent corrects itself) is one more notice, key `answer:<id>:<n>`, marked as a
+  correction. It goes however long after, as long as the request is kept. The same text again
+  isn't told, nor is any reply to a question the developer withdrew.
 - **Why there is none, too.** An ask that failed, or was answered in a chat that couldn't be read, comes back the same
   way. A withdrawn one says nothing.
 - **Never silence.** Ten minutes after the agent got the question without an answer, the Assistant hears so once
@@ -644,7 +648,7 @@ there and back (invariant 1424, `slack-app-moves-whole`); without that plugin no
 - **Reading back** (`server/slack-read-back.ts`): after each connect with a record there, the DM and the newest 20 threads
   are read from the last handled message, at most a day. A message that has the app's answer, the one-time code and what
   the plugin still passes on stay out. Where to read from is saved before anything new is handled, so a restart goes on.
-- **What the card says** (`moved` in `slack_status`): moving, connected through the plugin, somebody else gets the
+- **What the card says** (`moved` in `slack_status`): moving, connected through the plugin, another agent gets the
   messages, the plugin isn't connected, isn't running, or didn't answer. A plugin that couldn't be asked is never called
   gone. When it is gone or doesn't use the app, **Connect here again** (`slack_act` `connect` without files) takes the app
   back with the kept tokens; while it uses the app, that and pasting the tokens again are refused with why.

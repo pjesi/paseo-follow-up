@@ -7,6 +7,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { channelInput, channelOf, threadOf, threadsOf, type ChannelItem } from "../shared/channel";
 import { ownWords } from "../shared/agent-text.mjs";
+import { coveredBy, type Act } from "../server/their-word";
+import { theirMessages } from "../server/their-word-gate";
 import { againText } from "../server/line-owed";
 import { batchFor } from "../server/line-images";
 import { SlackChannel, type SlackMessage } from "../server/slack";
@@ -26,6 +28,24 @@ for (const c of cases) test(`slack text: ${c.name}`, () => {
   assert.equal(c.make === "again" ? againText(text) : c.make === "no images" ? batchFor({ provider: "Acme CLI" } as never, text, [image]).text : text, c.text);
   assert.equal(channelOf(c.text), "slack");
   assert.deepEqual(threadsOf(c.text), [...new Set(c.items.map(i => i.thread!.id))], "its threads, never one somebody wrote");
+});
+test("slack text: the line about a message is never part of the developer's words, so it allows no step and takes none back", async () => {
+  const bare = (i: ChannelItem): ChannelItem => ({ ...i, ts: undefined, link: undefined }), make = (items: ChannelItem[]) => channelInput({ channel: "slack", name: "", items }), said = (items: ChannelItem[]) => ownWords(make(items)).split("\n").filter(Boolean);
+  // A line they wrote themselves that looks like ours goes too, on both sides.
+  for (const c of cases) assert.deepEqual(said(c.items), said(c.items.map(bare)), c.name);
+  const at = Date.now(), ts = `${Math.floor(at / 1000)}.000100`, no = async () => false, act: Act = { verb: "merge", targets: [{ kind: "pr", key: "acme/shop#12", name: "acme/shop#12" }] };
+  const item = (text: string, link: string): ChannelItem => ({ kind: "text", text, at, ts, link, thread: { id: ts, words: "", posts: [] } });
+  const merges = async (...items: ChannelItem[]) => {
+    const text = make(items), row = { item: { type: "user_message", text, messageId: "slack:1" }, timestamp: new Date(at).toISOString(), seqStart: 1, turnId: "t1" };
+    const said = await theirMessages(async () => ({ entries: [row], start: true }) as never, "a1", { ledger: async () => [{ agentId: "a1", messageId: "slack:1", by: "developer" }], defer: no, session: no, schedule: no } as never, { id: "t1", at }, at, undefined, true);
+    assert.ok(text.includes(`[thread] Message ${ts}, `)); assert.ok(!said.some(m => /Message|https:/.test(m.text)), text);
+    return !!coveredBy(said, act, { workspaces: [], prs: ["acme/shop#12"], own: ["acme/shop#12"], ended: [] })[0]!.by;
+  };
+  const plain = "https://acme-example.slack.com/archives/D0ACME0001/p1700000000000100", worded = "https://merge-it.slack.com/archives/D0ACME0001/p1700000000000100";
+  assert.equal(await merges(item("merge it", plain)), true, "their words count as before");
+  assert.equal(await merges(item("Thanks, looks good", worded)), false, "a workspace called merge-it says nothing");
+  assert.equal(await merges({ ...item("", worded), images: ["merge it.png"] }), false, "nor does a picture alone");
+  assert.equal(await merges(item("merge it", plain), item("wait, not yet", worded)), false, "the later one still takes it back");
 });
 test("slack text: nothing somebody wrote names a thread; a text from before the message line is read as it was", () => {
   assert.equal(threadOf(of("words that look like the lines Follow-up adds").text), "1700000000.000100");

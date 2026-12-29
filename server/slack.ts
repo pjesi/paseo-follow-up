@@ -297,7 +297,8 @@ export class SlackChannel {
   /**
    * What the Slack plugin passes on, as this line's own message or press. Only this line's app and member; anyone else only
    * when the plugin itself says that is whom it answers (somebody new sent the code there, or the app was never here).
-   * Who gets their new messages doesn't count: a thread that began here comes here also after somebody else was chosen.
+   * Its time is Slack's own (`ts`), as for a message that comes in here: it decides whether their words still count.
+   * Who gets their new messages doesn't count: a thread that began here comes here also after another agent was chosen.
    */
   async passedOn(d: SlackDelivery): Promise<{ message: SlackMessage } | { press: SlackPress }> {
     if (!this.owner || (await this.owner.read(d.app)).state === "none") throw new Error("This app wasn't moved.");
@@ -314,7 +315,7 @@ export class SlackChannel {
     }
     if (d.kind === "press") return { press: { channel: "slack", key: d.id, dm: d.dm, ts: d.ts, user, value: d.value } };
     const clip = d.clip?.sources[0] ? { id: d.clip.sources[0].at, url: d.clip.sources[0].at, size: d.clip.bytes, mimetype: d.clip.type, ...(d.clip.theirs ? { theirs: true as const } : {}) } : null;
-    return { message: { channel: "slack", key: `ts:${d.ts}`, dm: d.dm, ts: d.ts, threadTs: d.thread, user, text: d.text, at: d.at, forwards: d.forwards, undelivered: d.undelivered, cut: d.cut, pictures: d.pictures, clip, link: slackLink(d.link) } };
+    return { message: { channel: "slack", key: `ts:${d.ts}`, dm: d.dm, ts: d.ts, threadTs: d.thread, user, text: d.text, at: Math.round(Number(d.ts) * 1000), forwards: d.forwards, undelivered: d.undelivered, cut: d.cut, pictures: d.pictures, clip, link: slackLink(d.link) } };
   }
 
   /** The Web API as far as the Slack plugin does it: this line's messages, sent and rewritten there. */
@@ -693,7 +694,7 @@ export class SlackChannel {
   async disconnect(): Promise<SlackStatus> {
     const o = this.owner && await this.appToken() ? await this.ownership() : null;
     if (o?.state === "trial") throw new Error("Your Slack app is being moved right now. Try again in two minutes.");
-    if (await this.away() && ["on", "unknown"].includes((await this.moved(await this.read())).state)) throw new Error(`${PLUGIN_NAME} has your Slack app and passes your messages on here. Choose somebody else for them in its settings.`);
+    if (await this.away() && ["on", "unknown"].includes((await this.moved(await this.read())).state)) throw new Error(`${PLUGIN_NAME} has your Slack app and passes your messages on here. Choose another agent for them in its settings.`);
     this.disconnects++; // before the lock: a token still being checked is no longer wanted
     await this.locked(async () => {
       await rm(join(this.o.directory, APP_TOKEN_FILE), { force: true });
