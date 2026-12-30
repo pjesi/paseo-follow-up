@@ -525,6 +525,8 @@ step in it passes the same gate, with the same settings, words and cards.
   finds the repository and the pull request (its number, or the branch's; a branch of somebody's fork, `owner:branch`, is
   asked of GitHub), and asks `StepGate`. Several steps in one command: one that may not run stops the whole command, the
   answer names it, and nobody's word is used up. Every address of a `curl` command is checked, also behind `--next`.
+  A number that the command looks up belongs to the folder the lookup ran in: in any other folder the pull request can't be
+  told, and the agent is asked for the plain number.
 - **An answer on a review comment** goes out from the shell only where the developer picked that agents reply, on their own
   pull request. Any other is sent to `pr_reply` and `pr_resolve`, which send it on the developer's word or keep it for
   [the card](#answers-on-review-comments).
