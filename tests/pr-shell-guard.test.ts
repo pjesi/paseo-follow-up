@@ -265,6 +265,18 @@ test("a card answered in the developer's own words: the other one says to read t
   assert.equal(await told(g, "Q3"), READ);
 });
 
+test("a picture without words is an answer of its own too: nothing says that its card came to nothing", async t => {
+  const READ = "The developer answered Q2 in their own words: read that first, and run your command again only if it says so.";
+  const picture = (f: Awaited<ReturnType<typeof world>>, id: string) => f.store.mutateWorkspace("workspace", x => { developerAnswer(x, id, "A", undefined, "send", clock, DEVELOPER, { images: [{ id: "picture-1", mimeType: "image/png", bytes: 1, name: "a.png" }] }); });
+  const f = await world(t);
+  await f.run(BOTH); await picture(f, "Q2"); await f.press("Q1");
+  assert.equal(await told(f, "Q1"), READ);
+  const g = await world(t);
+  await g.run(BOTH); await g.press("Q1"); await picture(g, "Q2");
+  const q = (await g.questions())[1]!;
+  assert.deepEqual([q.answer?.images?.length, q.together?.said], [1, undefined], "the agent gets the picture, not that the command can't run");
+});
+
 /** What tells the waiting agents, with a queue that takes a key once, and its clock. `start` is a worker that starts again. */
 function telling(f: Awaited<ReturnType<typeof world>>) {
   const sent: { key: string; agent: string; text: string }[] = [], taken = new Set<string>(), at = { now: clock }, logs: string[] = [];

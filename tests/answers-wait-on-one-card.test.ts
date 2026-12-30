@@ -82,7 +82,7 @@ async function world(t: TestContext, o: { threads?: number; config?: ReturnType<
   const questions = async () => holderOf(await store.snapshot(), at)!.questions as Question[], open = async () => (await questions()).filter(isOpen);
   const card = async () => { const all = await open(); assert.equal(all.length, 1, `one card, not ${all.map(q => q.title).join(" / ")}`); return all[0]!; };
   const press = async (id: string, choice = "A", more?: string, images = 0) => {
-    const due = await store.mutateWorkspace(at, x => { developerAnswer(x, id, choice, more, "send", w.now, DEVELOPER, { ...(images ? { images } : {}), shown: { starts: startsOf(x.questions.find(q => q.id === id)!, choice), whole: true } }); if (images) x.questions.find(q => q.id === id)!.answer!.images = [{ id: "picture-1", mimeType: "image/png", bytes: 1, name: "a.png" }]; return actsOf(x.questions.find(q => q.id === id)!).some(a => a.state === "due"); });
+    const due = await store.mutateWorkspace(at, x => { developerAnswer(x, id, choice, more, "send", w.now, DEVELOPER, { ...(images ? { images: [{ id: "picture-1", mimeType: "image/png", bytes: 1, name: "a.png" }] } : {}), shown: { starts: startsOf(x.questions.find(q => q.id === id)!, choice), whole: true } }); return actsOf(x.questions.find(q => q.id === id)!).some(a => a.state === "due"); });
     if (due) { await runner.run(id); await runner.settle(); }
     await answers.answered(at);
   };
