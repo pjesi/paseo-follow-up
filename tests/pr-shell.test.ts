@@ -177,6 +177,10 @@ const more: [string, string[]][] = [
   ["cd app && R=acme/app; gh pr merge 12 -R $R", ["merge 12 acme/app"]],
   ["cd app && N=12; N=12; gh pr merge $N", ["merge 12 folder"]],
   ["N=12; cd app && N=12; gh pr merge $N", ["merge 12 folder"]],
+  // An eight or a nine behind a backslash is no letter's number.
+  ["gh 'pr' merge 12; printf '%s' $'\\8'", ["merge 12 folder"]],
+  ["gh pr merge 12; printf '%s' $'\\9'", ["merge 12 folder"]],
+  ["gh pr $'\\155erge' 12", ["merge 12 folder"]],
   // The number of a pull request that was looked up somewhere else.
   ["gh pr merge $(gh pr view topic -R other/app --json number -q .number)", ["merge unknown folder"]],
   ["N=$(gh pr view topic --json number -q .number --repo=other/app); gh pr merge $N", ["merge unknown folder"]],

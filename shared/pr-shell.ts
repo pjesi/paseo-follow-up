@@ -280,7 +280,7 @@ function split(text: string, docs: string[], depth: number, lost: Lost): Item[] 
     if (c === "$" && text[i + 1] === "'") {
       const from = i + 2;
       for (i = from; i < n && text[i] !== "'";) i += text[i] === "\\" ? 2 : 1;
-      w = (w ?? "") + text.slice(from, i++).replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,6}|[0-7]{1,3}|[\s\S])/g, (_, e: string) => e === "n" ? "\n" : e === "t" ? "\t" : /[\\'"?]/.test(e) ? e : /^(?:[xuU].|\d)/.test(e) ? letter(/^\d/.test(e) ? parseInt(e, 8) : parseInt(e.slice(1), 16)) : `\\${e}`); continue;
+      w = (w ?? "") + text.slice(from, i++).replace(/\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,6}|[0-7]{1,3}|[\s\S])/g, (_, e: string) => e === "n" ? "\n" : e === "t" ? "\t" : /[\\'"?]/.test(e) ? e : /^(?:[xuU].|[0-7])/.test(e) ? letter(/^[0-7]/.test(e) ? parseInt(e, 8) : parseInt(e.slice(1), 16)) : `\\${e}`); continue;
     }
     if (c === "$" && text[i + 1] === '"') { i++; continue; }
     if (c === "$" || c === "`") { const f = fill(false); if (w === null && /^\u0001\w+\u0002$/.test(f)) bare = f; w = (w ?? "") + f; continue; }
