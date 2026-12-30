@@ -342,14 +342,18 @@ export class DaemonDirectory {
    * itself: ours that Paseo no longer lists there, and `mainAgentId`, wherever it is now. So an empty answer never says
    * that nobody works. Any part that fails, or a list that stays incomplete, throws: that is never "not there".
    * `absent`: agents of these rows that are archived or that Paseo doesn't have.
+   * A whole list never has a background workspace's agents, so for one neither a list of this tick nor an answer whose
+   * rows a list has replaced since will do.
    */
   async workspaceAgents(workspaceId: string, mainAgentId?: string): Promise<{ rows: DirectoryRows; absent: ReadonlySet<string> }> {
     // A full re-read that is due goes first, as before any read. A stale project list is no reason: no send waits for it.
     if (this.loading) await this.loading.catch(() => undefined);
     if (this.due()) await this.read();
+    const background = this.isBackground(workspaceId);
     let part = this.tick > 0 ? this.parts.get(workspaceId) : undefined;
+    if (background && part && [...part.there].some(id => !this.cached(id))) part = undefined;
     if (!part) {
-      if (this.listedThisTick()) return { rows: this.rows!, absent: new Set() };
+      if (!background && this.listedThisTick()) return { rows: this.rows!, absent: new Set() };
       let loading = this.loadingParts.get(workspaceId);
       if (!loading) {
         loading = this.readWorkspace(workspaceId).finally(() => { if (this.loadingParts.get(workspaceId) === loading) this.loadingParts.delete(workspaceId); });
@@ -360,11 +364,16 @@ export class DaemonDirectory {
     if (mainAgentId && !part.there.has(mainAgentId) && !part.absent.has(mainAgentId)) await this.connect(client => this.askInto(client, mainAgentId, part));
     return { rows: this.rows!, absent: part.absent };
   }
+  /** Paseo's list says this is a background workspace. Such a row is only there when Paseo knows `includeBackground`. */
+  private isBackground(workspaceId: string): boolean { return !!this.rows?.background?.some(w => w.id === workspaceId); }
+  /** Whether the rows can't say yet who works in a followed workspace: a background one whose agents no read brought since the last whole list. */
+  lacksAgentsOf(workspaceId: string, mainAgentId: string): boolean { return this.isBackground(workspaceId) && !this.cached(mainAgentId); }
   private async readWorkspace(workspaceId: string): Promise<Part> {
     const part: Part = { tick: this.tick, there: new Set(), absent: new Set() }, at = this.now(), ask = ++this.asks;
+    const wide = this.isBackground(workspaceId) ? { includeBackground: true } : {};
     await this.connect(async client => {
       await this.reading(async settle => {
-        const listed = await this.list("fetch_agents_request", cursor => client.fetchAgents({ filter: { workspaceId }, sort: BY_CREATION, page: { limit: AGENT_PAGE, ...(cursor ? { cursor } : {}) } }));
+        const listed = await this.list("fetch_agents_request", cursor => client.fetchAgents({ ...wide, filter: { workspaceId }, sort: BY_CREATION, page: { limit: AGENT_PAGE, ...(cursor ? { cursor } : {}) } }));
         const { agents } = withoutHelpers({ agents: listed }, this.onAgentsSeen);
         settle(agents);
         for (const { agent } of agents) { this.put(agent, ask); this.seen.set(agent.id, { tick: part.tick, at }); (agent.archivedAt ? part.absent : part.there).add(agent.id); }

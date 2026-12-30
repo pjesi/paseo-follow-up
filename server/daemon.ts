@@ -709,7 +709,8 @@ export class PaseoGateway implements Gateway {
    */
   async observe(w: Workspace, fresh = false): Promise<Runtime> {
     const [{ rows, absent }, compacting, pauses] = await Promise.all([
-      fresh ? this.directory.workspaceAgents(w.id, w.mainAgentId) : this.directory.read().then(rows => ({ rows, absent: NONE_ABSENT })),
+      // Paseo's whole list leaves a background workspace's agents out: they are asked for once after each, or a running one is missed.
+      fresh ? this.directory.workspaceAgents(w.id, w.mainAgentId) : this.directory.read().then(rows => this.directory.lacksAgentsOf(w.id, w.mainAgentId) ? this.directory.workspaceAgents(w.id, w.mainAgentId) : { rows, absent: NONE_ABSENT }),
       this.compacting(w.mainAgentId), this.guard.read(),
     ]);
     const index = agentIndex(rows.agents);

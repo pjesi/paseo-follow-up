@@ -40,7 +40,8 @@
   `background: true` is missing from Paseo's plain list, which doesn't make it archived: the directory asks for those
   too (`includeBackground`, only when Paseo's `features.backgroundWorkspaces` says it knows it) and keeps them apart in
   `DirectoryRows.background`. Only `followedRow` reads them, for a workspace Follow-up already follows; no list and no
-  discovery does. Tests: `tests/followed-background-workspace.test.ts`. Reopening also clears the main agent's
+  discovery does. Its agents are asked for once after each whole list (`DaemonDirectory.lacksAgentsOf`), so a running one
+  keeps the workspace busy. Tests: `tests/followed-background-workspace.test.ts`. Reopening also clears the main agent's
   Needs-you row (`Inbox.reopen`). While Paseo still has the workspace archived, every write tool (`agentWorkspace`
   with `write`: `ask_question`, `update_obligation`, `register_pr`, ...) refuses with why and what to call
   (`archivedAskError`: `needs_you` kind=decision, and ask the developer to unarchive it), never an ok that records an

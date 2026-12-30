@@ -21,7 +21,7 @@ type Row = { id: string; name: string; projectId: string | null; background?: bo
 
 /** A Paseo that leaves background workspaces and their agents out of its plain lists. `old`: one that refuses `includeBackground`. */
 function fake(workspaces: Row[], agents: Agent[], old = false) {
-  const calls = { workspaces: [] as unknown[], agent: 0 };
+  const calls = { workspaces: [] as unknown[], agent: 0, scoped: 0 };
   const hidden = (id: string | null | undefined) => workspaces.some(w => w.id === id && w.background);
   const page = <T>(entries: T[]) => ({ entries: structuredClone(entries), pageInfo: { hasMore: false, nextCursor: null } });
   const client = {
@@ -31,7 +31,11 @@ function fake(workspaces: Row[], agents: Agent[], old = false) {
       if (old && o.filter) throw new Error("Unrecognized key: includeBackground");
       return page(workspaces.filter(w => o.filter?.includeBackground || !w.background));
     },
-    fetchAgents: async () => page(agents.filter(a => !a.archivedAt && !hidden(a.workspaceId)).map(agent => ({ agent }))),
+    fetchAgents: async (o: { includeBackground?: boolean; filter?: { workspaceId?: string } } = {}) => {
+      if (old && o.includeBackground !== undefined) throw new Error("Unrecognized key: includeBackground");
+      if (o.filter?.workspaceId) calls.scoped++;
+      return page(agents.filter(a => !a.archivedAt && (o.includeBackground || !hidden(a.workspaceId)) && (!o.filter?.workspaceId || a.workspaceId === o.filter.workspaceId)).map(agent => ({ agent })));
+    },
     fetchAgent: async (id: string) => { calls.agent++; const found = agents.find(a => a.id === id); return found ? { agent: structuredClone(found) } : null; },
     listProjects: async () => ({ projects: [] }),
     fetchAgentTimeline: async () => ({ entries: [], startCursor: null, endCursor: null, hasOlder: false, hasNewer: false }),
@@ -82,13 +86,33 @@ test("background-only-workspaces-never-list: it stays out of the list everybody 
   assert.deepEqual(told, ["w-plain"]);
   const state: State = { version: 1, workspaces: [followed] };
   assert.ok(!(await f.gateway.discover(state)).some(w => w.id !== "w-plain"), "discovery places no background workspace");
+  await f.gateway.observe(followed); // its agents are known now
+  assert.ok(!(await f.gateway.discover(state)).some(w => w.id !== "w-plain"), "nor once a followed one was looked at");
 });
 
-test("it costs no second list, and one agent read until the directory reads again", async () => {
+test("work in it counts from the first look after a full read: the main agent's turn, and another agent's", async () => {
+  const running = { status: "running" as const, activeTurn: { id: "turn-1" } };
+  for (const fresh of [false, true]) {
+    const main = fake([plain, bot], [agent("bot", "w-bot", running)]);
+    main.directory.tickStarted();
+    const own = await main.gateway.observe(followed, fresh);
+    assert.deepEqual([own.busy, own.mainBusy], [true, "turn"], `main agent, fresh ${fresh}`);
+    const other = fake([plain, bot], [agent("bot", "w-bot"), agent("second", "w-bot", running)]);
+    other.directory.tickStarted();
+    // And again when a full read in the same tick has dropped the rows.
+    for (const again of [false, true]) {
+      if (again) await other.directory.read({ fresh: true });
+      const theirs = await other.gateway.observe(followed, fresh);
+      assert.deepEqual([theirs.busy, theirs.backgroundBusy, theirs.mainBusy], [true, true, null], `another agent, fresh ${fresh}, again ${again}`);
+    }
+  }
+});
+
+test("it costs no second list, and one read of its agents until the directory reads again", async () => {
   const f = fake([plain, bot], [agent("bot", "w-bot")]);
   for (let tick = 0; tick < 5; tick++) { f.directory.tickStarted(); await f.gateway.observe(followed); }
   assert.deepEqual(f.calls.workspaces, [{ includeBackground: true }]);
-  assert.equal(f.calls.agent, 1);
+  assert.deepEqual([f.calls.scoped, f.calls.agent], [1, 0]);
 });
 
 test("a Paseo without background workspaces is asked as before", async () => {
